@@ -9,7 +9,9 @@ cached = true
 parallel = true
 
 [default.deploy.parameters]
-capabilities = "CAPABILITY_IAM"
+# NAMED_IAM is required by StreamProcessorRole, whose name is pinned so the GCP
+# Workload Identity Federation attribute condition can reference a stable ARN.
+capabilities = "CAPABILITY_NAMED_IAM"
 confirm_changeset = true
 resolve_s3 = true
 region = "us-east-1"

@@ -2,48 +2,43 @@
 DynamoDB Stream → BigQuery pipeline Lambda.
 
 Reads NEW_IMAGE events from the DynamoDB stream and inserts rows into BigQuery.
-GCP credentials are stored in AWS SSM Parameter Store as a SecureString JSON key.
+
+Authentication is keyless: Workload Identity Federation lets this function exchange
+its own AWS execution role for a short-lived GCP access token, so there is no service
+account key to store or rotate anywhere.
 """
 
-import json
 import os
 from decimal import Decimal
 from typing import Any
 
-import boto3
+import google.auth
 from google.cloud import bigquery
 from google.cloud.bigquery import LoadJobConfig, WriteDisposition
-from google.oauth2 import service_account
 
 # ── Config ─────────────────────────────────────────────────────────────────────
 
 GCP_PROJECT_ID     = os.environ["GCP_PROJECT_ID"]
 BIGQUERY_DATASET   = os.environ["BIGQUERY_DATASET"]
 BIGQUERY_TABLE     = os.environ["BIGQUERY_TABLE"]
-SSM_KEY_PARAM      = os.environ["GCP_SERVICE_ACCOUNT_KEY_PARAM"]
+WIF_CONFIG         = os.environ.get("GCP_WIF_CONFIG", "wif-credentials.json")
 
 TABLE_REF = f"{GCP_PROJECT_ID}.{BIGQUERY_DATASET}.{BIGQUERY_TABLE}"
 
-# ── AWS SSM client ─────────────────────────────────────────────────────────────
 
-_ssm = None
+def _get_gcp_credentials():
+    """
+    Build GCP credentials from the WIF config bundled with this function.
 
-
-def _get_ssm():
-    global _ssm
-    if _ssm is None:
-        _ssm = boto3.client("ssm")
-    return _ssm
-
-
-def _get_gcp_credentials() -> service_account.Credentials:
-    """Fetch the GCP service account JSON key from SSM and build credentials."""
-    response = _get_ssm().get_parameter(Name=SSM_KEY_PARAM, WithDecryption=True)
-    key_json = json.loads(response["Parameter"]["Value"])
-
-    credentials = service_account.Credentials.from_service_account_info(
-        key_json,
-        scopes=["https://www.googleapis.com/auth/bigquery"],
+    google-auth signs an sts:GetCallerIdentity request with the AWS credentials Lambda
+    injects into the environment (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY /
+    AWS_SESSION_TOKEN / AWS_REGION), and Google's STS trades that proof of identity
+    for a service account token. Nothing secret is read from disk.
+    """
+    config_path = os.path.join(os.path.dirname(__file__), WIF_CONFIG)
+    credentials, _ = google.auth.load_credentials_from_file(
+        config_path,
+        scopes=["https://www.googleapis.com/auth/cloud-platform"],
     )
     return credentials
 

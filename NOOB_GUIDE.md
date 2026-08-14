@@ -11,7 +11,7 @@ Você manda um JSON com dados de uma empresa → o sistema classifica o lead
 com IA (VIP / HOT / COLD) → salva no banco → envia para o BigQuery.
 
 ```
-POST /leads  →  SQS  →  IA (LangChain + Gemini + Pinecone)  →  DynamoDB  →  BigQuery
+HubSpot / POST /leads  →  SQS  →  IA (LangChain + Gemini + S3 Vectors)  →  DynamoDB  →  BigQuery + HubSpot
 ```
 
 ---
@@ -72,16 +72,13 @@ cp .env.example .env
 Abra o `.env` e preencha os valores reais:
 
 ```
-PINECONE_API_KEY=pcsk_...       # chave da sua conta Pinecone
 GEMINI_API_KEY=AIzaSy...        # chave da Google AI Studio
 ```
 
 ### Onde conseguir cada chave
 
-**Pinecone (vector database):**
-1. Crie conta em https://app.pinecone.io
-2. Menu lateral → API Keys → Create API Key
-3. Copie a chave que começa com `pcsk_`
+O banco vetorial não precisa de chave nenhuma: é o **Amazon S3 Vectors**, criado pelo próprio
+`sam deploy` e acessado pela role IAM da Lambda.
 
 **Gemini (LLM + embeddings):**
 1. Acesse https://aistudio.google.com/apikey
@@ -97,14 +94,7 @@ sem precisar colocá-las diretamente no código.
 
 ```bash
 # Substitua pelos seus valores reais do .env
-export PINECONE_API_KEY="pcsk_SEU_VALOR_AQUI"
 export GEMINI_API_KEY="AIzaSy_SEU_VALOR_AQUI"
-
-aws ssm put-parameter \
-  --name /sentinel/pinecone_api_key \
-  --value "$PINECONE_API_KEY" \
-  --type SecureString \
-  --region us-east-1
 
 aws ssm put-parameter \
   --name /sentinel/gemini_api_key \
@@ -123,7 +113,7 @@ aws ssm put-parameter \
 Para verificar que foram criados:
 ```bash
 aws ssm get-parameters \
-  --names /sentinel/pinecone_api_key /sentinel/gemini_api_key /sentinel/gcp_project_id \
+  --names /sentinel/gemini_api_key /sentinel/gcp_project_id \
   --region us-east-1 \
   --query "Parameters[*].{Name:Name,Type:Type}" \
   --output table
@@ -131,26 +121,27 @@ aws ssm get-parameters \
 
 ---
 
-## Passo 3 — Popular o índice Pinecone (uma vez só)
+## Passo 3 — Popular o índice de vetores (uma vez só)
 
-Este passo cria o índice com 18 perfis de clientes ideais que o agente
-usa para comparar com os leads.
+O índice em si é criado pelo `sam deploy` (está no `template.yaml`). Este passo só
+carrega nele os 18 perfis de clientes ideais que o agente usa para comparar com os leads.
+
+> Rode **depois** do deploy do Passo 4 — o índice precisa existir primeiro.
 
 ```bash
 # Instalar dependências locais para o script
-pip install "google-genai>=1.0" pinecone
+pip install "google-genai>=1.0" "boto3>=1.41"
 
-# Exportar as chaves
-export PINECONE_API_KEY=$(grep "^PINECONE_API_KEY" .env | cut -d= -f2)
+# Exportar a chave
 export GEMINI_API_KEY=$(grep "^GEMINI_API_KEY" .env | cut -d= -f2)
 
 # Rodar o script de seeding (~20s)
-python scripts/seed_pinecone.py
+python scripts/seed_vectors.py
 ```
 
 Você deve ver algo como:
 ```
-=== Sentinel Pinecone Seeding Script ===
+=== Sentinel S3 Vectors Seeding Script ===
 Embedding 18 profiles with gemini-embedding-001...
   Embedded [1/18]: Ideal customer profile A...
   ...
@@ -228,10 +219,20 @@ Este script automaticamente:
 - Ativa a API do BigQuery
 - Cria o dataset `sentinel` e tabela `leads` com o schema correto
 - Cria a service account `sentinel-bq-writer`
-- Salva as credenciais no AWS SSM
-- Faz `sam build && sam deploy` de novo com os valores reais
 
 No final você verá o Project ID criado (ex: `sentinel-pipeline-152541`).
+
+### 5d. Autenticação sem chave (Workload Identity Federation)
+
+```bash
+./infra/gcp-wif/setup.sh
+sam build && sam deploy
+```
+
+Não existe chave de service account em lugar nenhum. A Lambda assina uma requisição
+`sts:GetCallerIdentity` com a própria role IAM dela, e o Google troca isso por um token
+de curta duração. O arquivo gerado (`src/pipeline/wif-credentials.json`) só tem
+referências — nada secreto — por isso ele vai versionado no git de propósito.
 
 ---
 
@@ -242,9 +243,8 @@ Antes de usar a API, você pode testar o agente diretamente:
 ```bash
 pip install -r src/ai/requirements.txt
 
-export PINECONE_API_KEY=$(grep "^PINECONE_API_KEY" .env | cut -d= -f2)
 export GEMINI_API_KEY=$(grep "^GEMINI_API_KEY" .env | cut -d= -f2)
-export PINECONE_INDEX_NAME=sentinel-profiles
+export VECTOR_INDEX_NAME=sentinel-profiles
 
 python scripts/test_agent.py --quiet
 ```
@@ -392,7 +392,7 @@ aws logs tail /aws/lambda/sentinel-stream-processor --follow --region us-east-1
 ```
 
 ### "No similar profiles found" no RAG
-O índice Pinecone está vazio. Volte ao Passo 3 e rode `seed_pinecone.py`.
+O índice de vetores está vazio. Volte ao Passo 3 e rode `seed_vectors.py`.
 
 ### "gemini-2.5-flash not found"
 Sua API key do Gemini não tem acesso ao modelo. Teste no aistudio.google.com se o modelo está disponível para sua conta.
@@ -411,7 +411,7 @@ Lambda Ingest (TypeScript)      ← valida payload, gera lead_id
      SQS                        ← desacopla ingest do processamento
       │
 Lambda AI Enrichment (Python)   ← agente LangChain ReAct
-      │    ├─ rag_tool           ← busca no Pinecone (gemini-embedding-001)
+      │    ├─ rag_tool           ← busca no S3 Vectors (gemini-embedding-001)
       │    └─ calculator_tool   ← score determinístico em Python puro
       │
    DynamoDB                     ← armazena lead enriquecido
@@ -429,9 +429,11 @@ Lambda Stream Processor (Python) ← transforma e envia pro GCP
 
 | Chave | Onde fica | Como é usada |
 |---|---|---|
-| `PINECONE_API_KEY` | AWS SSM `/sentinel/pinecone_api_key` | Lambda de IA lê no cold start |
 | `GEMINI_API_KEY` | AWS SSM `/sentinel/gemini_api_key` | Lambda de IA lê no cold start |
-| `GCP_SERVICE_ACCOUNT_KEY` | AWS SSM `/sentinel/gcp_service_account_key` | Lambda de stream lê em runtime |
+| _(nenhuma para o banco vetorial)_ | — | S3 Vectors usa a role IAM da Lambda |
+| _(nenhuma para o GCP)_ | `src/pipeline/wif-credentials.json` | Workload Identity Federation — sem chave |
+| `HUBSPOT_ACCESS_TOKEN` | AWS SSM `/sentinel/hubspot_access_token` | Lambdas de CRM leem no cold start |
+| `HUBSPOT_CLIENT_SECRET` | AWS SSM `/sentinel/hubspot_client_secret` | Valida a assinatura do webhook |
 | `GCP_PROJECT_ID` | AWS SSM `/sentinel/gcp_project_id` | Injetado como env var no Lambda |
 
 **Nunca commite o arquivo `.env` nem arquivos `*-key.json` no git.**

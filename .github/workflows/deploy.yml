@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       run_integration_tests:
-        description: "Run RAG/agent tests against live Pinecone + Gemini"
+        description: "Run RAG/agent tests against live S3 Vectors + Gemini"
         type: boolean
         default: false
 
@@ -46,10 +46,17 @@ jobs:
       - name: SAM validate
         run: sam validate
 
+      # Run cfn-lint standalone rather than via `sam validate --lint`: the version
+      # bundled with the SAM CLI lags behind, and its stale Lambda runtime lifecycle
+      # data reports deprecations AWS has since pushed back by a year.
+      - name: Lint template
+        run: |
+          pip install --upgrade "cfn-lint>=1.55"
+          cfn-lint template.yaml
+
       - name: Run integration tests
         if: github.event_name == 'workflow_dispatch' && inputs.run_integration_tests
         env:
-          PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           pip install -r src/ai/requirements.txt
