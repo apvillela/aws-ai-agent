@@ -11,12 +11,16 @@ Fonte dos detalhes da plataforma: `docs/hubspot-plataforma-pesquisa.md` (links p
 | Tokens criptografados (Fernet), refresh automático (30 min) | `app/db.py`, `app/hubspot.py:access_token` | teste: nada em texto puro no banco; refresh troca o token |
 | Propriedades `sentinel_*` + grupo criados na instalação | `hubspot.ensure_properties` (job `install`) | 6 propriedades no servidor falso |
 | Webhook único para todos os portais (`portalId`), HMAC v3 | `/hubspot/webhook` | assinatura forjada → 401; `contact.creation` e `object.creation` 0-1 |
-| Desinstalação → apaga dados do portal | `invalid_grant` no refresh; `POST /hubspot/disconnect` chama `DELETE /appinstalls/2026-09/external-install` | testes de revogação e desconexão |
+| Desinstalação → apaga dados do portal | 1º: evento `APP_LIFECYCLE_EVENT` 4-1916193 no journal de webhooks (assinatura criada por portal na instalação, token `client_credentials`, leitura a cada 60 s com offset salvo em `journal_state`); reserva: `invalid_grant` no refresh; pelo nosso lado: `POST /hubspot/disconnect` → `DELETE /appinstalls/2026-09/external-install` | testes do journal (inclui evento antigo que não derruba reinstalação), revogação e desconexão |
 | `contact.privacyDeletion` → apaga o lead | webhook | teste |
 | Tarefa para o dono quando HOT (assoc. 204, uma por contato) | job `hot_task` | teste + compose |
 | Multi-tenant: `tenants`, `tenant_id`, ICP e cota por cliente | `app/schema.sql` | testes de cota diária e mensal (+20%) |
 
 ## Rodar o fluxo inteiro localmente (sem conta)
+
+Caminho curto: `make demo` (sobe tudo em portas próprias, instala o portal 4242, envia os 30 leads de
+`data/demo/leads.csv` pelo webhook assinado e abre `demo/relatorio.html`; `make demo-down` desliga).
+Passo a passo manual:
 
 ```bash
 export TOKEN_ENCRYPTION_KEY=$(docker compose run --rm -T --no-deps worker python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')
@@ -61,7 +65,7 @@ Logs: `hs app logs --type oauth-authorization` e `hs app logs --type webhooks --
 ## Não confirmado / pendente
 
 - Prazo exigido para apagar dados após desinstalar (está no contrato de parceiro, não na doc técnica).
-- Evento de desinstalação por push não existe; o journal de webhooks (`APP_LIFECYCLE_EVENT` 4-1916193, token `client_credentials`) não foi implementado. Hoje: `invalid_grant` no refresh (o poller encontra em ≤15 min) e desconexão pelo nosso lado.
+- Journal de webhooks: a doc não mostra o JSON do evento de desinstalação (só o de instalação) nem diz se a assinatura de ciclo de vida é por portal ou do app inteiro; o código cria por portal e reconhece o evento por `eventTypeId` 4-1916193 ou `action` contendo UNINSTALL. Validar com `hs app logs` no primeiro teste real. Os escopos `developer.webhooks_journal.*` podem precisar ser habilitados no app.
 - Limite de propriedades customizadas por plano (usamos 6; checar com `GET /crm/limits/2026-09/custom-properties`).
 - 409 em propriedade duplicada é suposição (o código também aceita 200/201).
 - Logo do app (obrigatório para listar) não existe ainda.

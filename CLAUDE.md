@@ -11,7 +11,7 @@ Roadmap and market research: `~/ALLPROJECTS/_analises/sentinel.md`.
 | Layer | Technology |
 |---|---|
 | API | Python 3.12, FastAPI (`/leads`, `/hubspot/install`, `/hubspot/oauth/callback`, `/hubspot/webhook`, `/hubspot/disconnect`, `/tenants/{hub}/usage`) |
-| Worker | jobs `install`, `enrich`, `crm_sync`, `hot_task` + per-tenant HubSpot poller |
+| Worker | jobs `install`, `enrich`, `crm_sync`, `hot_task` + per-tenant HubSpot poller + uninstall journal reader (60 s) |
 | Agent | google-genai native function calling, `gemini-2.5-flash-lite` pinned, ≤4 iterations |
 | CNPJ | registro.br RDAP, site scrape, BrasilAPI → ReceitaWS, CNPJá open (e-mails) |
 | RAG | lexical TF-IDF (default, offline) or pgvector (`RAG_BACKEND=pgvector`, needs embeddings) |
@@ -54,6 +54,7 @@ crm_sync ─► sentinel_score, _tier, _motivo, _cnpj, _cnpj_fonte, _scored_at
 | Live agent check | `docker compose run --rm worker python scripts/test_agent.py [--llm]` |
 | H1 (CNPJ on domains) | `python scripts/h1_cnpj.py data/h1/dominios.csv` ; `--avaliar data/h1/conferencia.csv` |
 | Backtest | `python scripts/backtest.py leads.csv --icp icp.json [--offline] [--llm]` |
+| Demo for the video | `make demo` (fake HubSpot, 30 real leads, `demo/relatorio.html`); `make demo-down` |
 | Fake HubSpot stack | `docker compose -f docker-compose.yml -f docker-compose.fake.yml up -d` (see `docs/hubspot-app.md`) |
 | Queue | `docker compose exec db psql -U sentinel -c "select topic,tenant_id,status,attempts,last_error from jobs"` |
 | Retry dead | `update jobs set status='pending', attempts=0, available_at=now() where status='dead'` |
@@ -71,5 +72,6 @@ crm_sync ─► sentinel_score, _tier, _motivo, _cnpj, _cnpj_fonte, _scored_at
 - **CNPJ written only at `confianca == "alta"`.** Don't loosen rules by looking at `data/h1` results (it is the test set); use a fresh domain list.
 - **Don't hold a transaction across Gemini or HTTP.** `claim()` leases by timestamp.
 - **`schema.sql` runs only on an empty volume**; changes must be idempotent (`IF NOT EXISTS`).
+- **Uninstall has three signals**: journal event (primary, `worker.read_lifecycle_journal`), `invalid_grant` on refresh, our disconnect. A journal event older than the tenant's `installed_at` is ignored (reinstall).
 - **Webhook must never 502.** Bad signature → 401, resolution failure → explicit 500, quota → 200 with `over_quota` (poller retries later).
 - **Containers write files as root** when the repo is mounted (`-v "$PWD:/srv"`); chown afterwards.
