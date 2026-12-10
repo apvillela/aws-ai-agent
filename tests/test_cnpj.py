@@ -15,7 +15,10 @@ class FakeResp:
         self.status_code, self._body, self.url, self.encoding = status, body, url, "utf-8"
         self.text = html if html is not None else json.dumps(body or {})
         self.headers = {"content-type": "text/html" if html is not None else "application/json"}
-        self.raw = types.SimpleNamespace(read=lambda n, decode_content=True: self.text.encode()[:n])
+
+    def iter_content(self, size):
+        data = self.text.encode()
+        return (data[i:i + size] for i in range(0, len(data), size))
 
     def json(self):
         return self._body
@@ -169,3 +172,45 @@ def test_rdap_answer_without_ids_is_not_cached_as_negative(web, tmp_path):
     web.routes["https://rdap.registro.br/domain/acme.com.br"] = FakeResp(
         body={"entities": [{"roles": ["registrant"], "publicIds": [{"type": "cpf", "identifier": "***"}]}]})
     assert cnpj.rdap_registrant("acme.com.br", cache) is None and cache.get("rdap", "acme.com.br") == ""
+
+
+def test_dns_is_pinned_to_the_checked_addresses(monkeypatch):
+    calls = iter([[(2, 1, 6, "", ("93.184.216.34", 443))], [(2, 1, 6, "", ("127.0.0.1", 443))]])
+    monkeypatch.setattr(cnpj, "_original_getaddrinfo", lambda *a, **k: next(calls))
+    assert cnpj._public_host("https://rebind.example/")
+    # requests resolves again inside the connection: it must get the pinned public address
+    assert cnpj.socket.getaddrinfo("rebind.example", 443)[0][4][0] == "93.184.216.34"
+    cnpj._pins.hosts.clear()
+    assert not cnpj._is_public("64:ff9b::7f00:1")  # NAT64 wrapping 127.0.0.1
+
+
+def test_slow_body_hits_the_deadline(monkeypatch):
+    clock = iter(range(0, 100, 10))
+    monkeypatch.setattr(cnpj.time, "monotonic", lambda: next(clock))
+    r = FakeResp(html="x" * 100_000)
+    assert cnpj._read(r, cnpj.MAX_PAGE_BYTES) is None
+
+
+def test_typed_cnpj_needs_an_independent_source(web):
+    # A consultant at silvaconsultoria.com.br types a client's CNPJ whose name contains "silva".
+    web.routes[f"https://brasilapi.com.br/api/cnpj/v1/{ACME}"] = FakeResp(body=brasilapi(ACME, "SILVA TRANSPORTES LTDA"))
+    r = cnpj.find("ana@silvaconsultoria.com.br", declared_cnpj=ACME, check_receita_email=False)
+    assert r["cnpj"] is None and r["confianca"] == "media"
+
+
+def test_two_unrelated_strong_companies_is_ambiguous_but_a_group_is_not(web):
+    web.routes["https://rdap.registro.br/domain/duoalfa.com.br"] = FakeResp(
+        body={"entities": [{"roles": ["registrant"], "publicIds": [{"type": "cnpj", "identifier": cnpj.fmt(ACME)}]}]})
+    web.routes["https://duoalfa.com.br/"] = FakeResp(html=f"<footer>CNPJ {cnpj.fmt(AGENCY)}</footer>")
+    web.routes[f"https://brasilapi.com.br/api/cnpj/v1/{ACME}"] = FakeResp(body=brasilapi(ACME, "DUO SERVICOS LTDA"))
+    web.routes[f"https://brasilapi.com.br/api/cnpj/v1/{AGENCY}"] = FakeResp(body=brasilapi(AGENCY, "ALFA BETA LTDA"))
+    r = cnpj.find("x@duoalfa.com.br")
+    assert r["cnpj"] is None and r["observacao"].startswith("ambíguo")
+    # Same brand on both (a group's two companies): the stronger-ranked one is taken.
+    web.routes[f"https://brasilapi.com.br/api/cnpj/v1/{AGENCY}"] = FakeResp(body=brasilapi(AGENCY, "DUO ALFA HOLDING S.A."))
+    assert cnpj.find("y@duoalfa.com.br")["cnpj"] == ACME
+
+
+def test_mei_cpf_is_stripped_from_the_name():
+    record, _ = cnpj._from_brasilapi({**brasilapi(ACME, "MARIA SOUZA 12345678901"), "opcao_pelo_mei": True})
+    assert record["razao_social"] == "MARIA SOUZA" and record["porte"] == "MEI"

@@ -159,6 +159,11 @@ GENERIC_NAME_TOKENS = {
     "administracao", "importacao", "exportacao", "distribuidora", "representacoes", "gestao",
     "sociedade", "anonima", "unipessoal", "simples", "ltd", "corp", "intermediacoes",
     "negocios", "assessoria", "agencia", "marketing", "publicidade", "online", "internet",
+    "seguros", "seguradora", "corretora", "saude", "clinica", "hospital", "transportes", "transporte",
+    "logistica", "engenharia", "construcoes", "construtora", "incorporadora", "imoveis", "educacao",
+    "ensino", "escola", "advogados", "advocacia", "contabilidade", "contabil", "auditoria", "industrial",
+    "alimentos", "comunicacao", "design", "projetos", "solutions", "services", "technology", "consulting",
+    "brasileira", "nacional", "nordeste", "sul", "norte", "centro", "oeste", "sudeste",
 }
 
 
@@ -260,13 +265,18 @@ PORTE_BY_TEXT = {"MICRO EMPRESA": "ME", "EMPRESA DE PEQUENO PORTE": "EPP", "DEMA
                  "ME": "ME", "EPP": "EPP"}
 
 
+def _strip_cpf(name: str) -> str:
+    """An MEI's razão social is the owner's name followed by their CPF: drop the CPF."""
+    return re.sub(r"\s*\b\d{11}\b", "", name or "").strip()
+
+
 def _from_brasilapi(d: dict) -> tuple[dict, list[str]]:
     porte = PORTE_BY_CODE.get(d.get("codigo_porte") or 0) or PORTE_BY_TEXT.get((d.get("porte") or "").upper())
     mei = bool(d.get("opcao_pelo_mei")) and not d.get("data_exclusao_do_mei")
     email = d.get("email") or ""
     return {
         "cnpj": digits(d.get("cnpj")),
-        "razao_social": d.get("razao_social") or "",
+        "razao_social": _strip_cpf(d.get("razao_social") or ""),
         "nome_fantasia": d.get("nome_fantasia") or "",
         "situacao": (d.get("descricao_situacao_cadastral") or "").upper(),
         "data_situacao": d.get("data_situacao_cadastral"),
@@ -298,7 +308,7 @@ def _from_receitaws(d: dict) -> tuple[dict, list[str]]:
     email = d.get("email") or ""
     return {
         "cnpj": digits(d.get("cnpj")),
-        "razao_social": d.get("nome") or "",
+        "razao_social": _strip_cpf(d.get("nome") or ""),
         "nome_fantasia": d.get("fantasia") or "",
         "situacao": (d.get("situacao") or "").upper(),
         "data_situacao": d.get("data_situacao"),
@@ -511,41 +521,88 @@ def extract_cnpjs(text: str) -> list[tuple[str, str, bool]]:
 
 
 # ── Fetching untrusted sites (SSRF guard) ─────────────────────────────────────
-# The domain comes from whoever filled in a form, so it may resolve to a private address
-# or redirect there. Every hop is checked before it is requested.
+# The domain comes from whoever filled in a form, so it may resolve to a private address,
+# redirect there, or rebind DNS between our check and the connection. Every hop is resolved
+# once, checked, and the connection is pinned to exactly those addresses. Reads have a
+# wall-clock deadline and a size cap so a trickling or huge response can't stall the worker.
 
 MAX_REDIRECTS = 5
+PAGE_DEADLINE = 15.0          # seconds per page, whole response
+MAX_ROBOTS_BYTES = 200_000
+NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+_original_getaddrinfo = socket.getaddrinfo
+_pins = threading.local()
+
+
+def _pinned_getaddrinfo(host, *args, **kwargs):
+    pinned = getattr(_pins, "hosts", {}).get(host)
+    return pinned if pinned is not None else _original_getaddrinfo(host, *args, **kwargs)
+
+
+socket.getaddrinfo = _pinned_getaddrinfo
+
+
+def _is_public(address: str) -> bool:
+    ip = ipaddress.ip_address(address)
+    return ip.is_global and not (ip.version == 6 and ip in NAT64)
 
 
 def _public_host(url: str) -> bool:
+    """Resolve once; if every address is public, pin the host to them for the request."""
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return False
     try:
-        infos = socket.getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+        infos = _original_getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
     except (socket.gaierror, UnicodeError):
         return False
-    return all(ipaddress.ip_address(info[4][0]).is_global for info in infos)
+    if not infos or not all(_is_public(info[4][0]) for info in infos):
+        return False
+    if not hasattr(_pins, "hosts"):
+        _pins.hosts = {}
+    _pins.hosts[parsed.hostname] = infos
+    return True
 
 
 def _get_site(url: str, **kwargs) -> requests.Response | None:
-    for _ in range(MAX_REDIRECTS + 1):
-        if not _public_host(url):
-            return None
-        r = _get(url, allow_redirects=False, **kwargs)
-        if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+    try:
+        for _ in range(MAX_REDIRECTS + 1):
+            if not _public_host(url):
+                return None
+            r = _get(url, allow_redirects=False, **kwargs)
+            if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+                r.close()
+                url = urljoin(url, r.headers["location"])
+                continue
+            return r
+        return None
+    finally:
+        getattr(_pins, "hosts", {}).clear()
+
+
+def _read(r: requests.Response, limit: int) -> bytes | None:
+    """Body up to `limit` bytes, or None if the deadline passes first."""
+    deadline = time.monotonic() + PAGE_DEADLINE
+    chunks, size = [], 0
+    for chunk in r.iter_content(16_384):
+        chunks.append(chunk)
+        size += len(chunk)
+        if size >= limit:
+            break
+        if time.monotonic() > deadline:
             r.close()
-            url = urljoin(url, r.headers["location"])
-            continue
-        return r
-    return None
+            return None
+    r.close()
+    return b"".join(chunks)[:limit]
 
 
 def _robots(base: str):
     rp = robotparser.RobotFileParser()
     try:
-        r = _get_site(urljoin(base, "/robots.txt"), timeout=6)
-        rp.parse(r.text.splitlines() if r is not None and r.status_code == 200 else [])
+        r = _get_site(urljoin(base, "/robots.txt"), timeout=6, stream=True)
+        body = _read(r, MAX_ROBOTS_BYTES) if r is not None and r.status_code == 200 else None
+        rp.parse(body.decode("utf-8", errors="replace").splitlines() if body else [])
     except requests.RequestException:
         rp.parse([])
     return rp
@@ -557,8 +614,9 @@ def _fetch_page(url: str) -> tuple[str, str] | None:
         r = _get_site(url, stream=True)
         if r is None or r.status_code != 200 or "html" not in r.headers.get("content-type", "html"):
             return None
-        body = r.raw.read(MAX_PAGE_BYTES, decode_content=True)
-        r.close()
+        body = _read(r, MAX_PAGE_BYTES)
+        if body is None:
+            return None
         return r.url, body.decode(r.encoding or "utf-8", errors="replace")
     except Exception:
         return None
@@ -582,8 +640,7 @@ def site_candidates(domain: str, cache=None) -> dict:
             break
     result = {"paginas": [], "achados": []}
     if not home:
-        cache.set("site", domain, result)
-        return result
+        return result  # may be a blip: not cached, the next lead from this domain tries again
 
     home_url, html = home
     robots = _robots(home_url)
@@ -669,7 +726,8 @@ def find(email_or_domain: str, declared_cnpj: str | None = None, cache=None,
             add(hit["cnpj"], "site", hit["url"], hit["trecho"], hit["terceiro"])
             evidence[hit["cnpj"]][-1]["pagina"] = hit["pagina"]
 
-    # Too many distinct companies on one site (marketplaces, directories) → nothing is safe.
+    # Receita lookups are capped; registro.br and the typed CNPJ come first, then the site in
+    # page order. Each candidate is graded on its own, so the cap can cost recall, not precision.
     candidates = list(evidence)[:6]
     roots = {c[:8] for c in candidates}
 
@@ -705,7 +763,9 @@ def find(email_or_domain: str, declared_cnpj: str | None = None, cache=None,
                 return "baixa", "aparece no site como agência/gateway/plataforma"
             if name_ok and (clean_site or "registro_br" in sources):
                 return "alta", "nome na Receita corresponde ao domínio"
-            if "campo_formulario" in sources and (name_ok or clean_site or "registro_br" in sources):
+            # The lead controls both the domain and the typed CNPJ, so a name match is not
+            # independent: only registro.br or the company's own site can confirm it.
+            if "campo_formulario" in sources and (clean_site or "registro_br" in sources):
                 return "alta", "CNPJ informado confirmado por fonte independente"
             if same_root_agree and not suspicious_cnae:
                 return "alta", "registro.br e site apontam a mesma empresa"
@@ -736,7 +796,20 @@ def find(email_or_domain: str, declared_cnpj: str | None = None, cache=None,
                        bool(c.get("_record", {}).get("matriz"))),
         reverse=True,
     )
-    if ranked and ranked[0]["confianca"] == "alta":
+    # Group sites often show several of the group's companies; the one with more independent
+    # evidence wins. Two different companies with equally strong proof is genuinely ambiguous.
+    strong = [c for c in ranked if c["confianca"] == "alta"]
+
+    def brand(c: dict) -> set:
+        rec = c.get("_record") or {}
+        return set(_core_tokens(rec.get("razao_social", ""))) | set(_core_tokens(rec.get("nome_fantasia", "")))
+
+    tie = len(strong) > 1 and strong[0]["cnpj"][:8] != strong[1]["cnpj"][:8] and \
+        len(strong[0]["fontes"]) == len(strong[1]["fontes"]) and not (brand(strong[0]) & brand(strong[1]))
+    if tie:
+        result["confianca"] = "media"
+        result["observacao"] = "ambíguo: duas empresas diferentes com a mesma força de prova"
+    elif ranked and ranked[0]["confianca"] == "alta":
         best = ranked[0]
         ev = best["_evidence"]
         primary = next(s for s in SOURCE_ORDER if s in best["fontes"])
