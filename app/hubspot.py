@@ -1,23 +1,20 @@
 """
-Shared HubSpot helpers for the three CRM Lambdas (webhook, poll, sync).
+Shared HubSpot helpers for the webhook route, the poller and the CRM sync job.
 
 Keeping the contact→lead mapping in exactly one place matters: the webhook and the
-poller both produce leads for the same SQS queue, and any divergence between them
+poller both produce leads for the same enrichment queue, and any divergence between them
 would show up as leads scored differently depending on which path ingested them.
 """
 
-import json
 import os
 import re
 from typing import Any
 
-import boto3
 import requests
 
+import db
+
 HUBSPOT_API   = "https://api.hubapi.com"
-TOKEN_PARAM   = os.environ.get("HUBSPOT_TOKEN_PARAM", "/sentinel/hubspot_access_token")
-SECRET_PARAM  = os.environ.get("HUBSPOT_SECRET_PARAM", "/sentinel/hubspot_client_secret")
-QUEUE_URL     = os.environ.get("SQS_QUEUE_URL", "")
 TIMEOUT       = 8
 
 # Read off the contact. All are standard HubSpot properties — the free tier allows
@@ -37,26 +34,12 @@ BUDGET_BY_LEAD_STATUS = {
     "ATTEMPTED_TO_CONTACT": "low",
 }
 
-_ssm = None
-_cache: dict[str, str] = {}
-
-
-def _param(name: str) -> str:
-    """Read a SecureString from SSM once per cold start."""
-    global _ssm
-    if name not in _cache:
-        if _ssm is None:
-            _ssm = boto3.client("ssm")
-        _cache[name] = _ssm.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"]
-    return _cache[name]
-
-
 def access_token() -> str:
-    return _param(TOKEN_PARAM)
+    return os.environ["HUBSPOT_ACCESS_TOKEN"]
 
 
 def client_secret() -> str:
-    return _param(SECRET_PARAM)
+    return os.environ["HUBSPOT_CLIENT_SECRET"]
 
 
 def _headers() -> dict[str, str]:
@@ -140,7 +123,7 @@ def to_lead(contact: dict) -> dict | None:
         company_size = 0
 
     return {
-        # Deterministic id: a redelivered webhook overwrites the same DynamoDB item
+        # Deterministic id: a redelivered webhook overwrites the same leads row
         # instead of creating a duplicate lead.
         "lead_id": f"hs-{contact_id}",
         "hubspot_contact_id": contact_id,
@@ -156,24 +139,7 @@ def to_lead(contact: dict) -> dict | None:
 # ── Publishing to the enrichment queue ────────────────────────────────────────
 
 def publish(leads: list[dict]) -> int:
-    """Send leads to SQS in batches of 10 (the SendMessageBatch limit)."""
-    if not leads:
-        return 0
-    sqs = boto3.client("sqs")
-    sent = 0
-    for i in range(0, len(leads), 10):
-        chunk = leads[i:i + 10]
-        response = sqs.send_message_batch(
-            QueueUrl=QUEUE_URL,
-            Entries=[
-                {"Id": str(n), "MessageBody": json.dumps(lead)}
-                for n, lead in enumerate(chunk)
-            ],
-        )
-        sent += len(response.get("Successful", []))
-        for failure in response.get("Failed", []):
-            print(f"ERROR enqueueing lead: {failure}")
-    return sent
+    return db.enqueue("enrich", leads)
 
 
 # ── Writing scores back ───────────────────────────────────────────────────────

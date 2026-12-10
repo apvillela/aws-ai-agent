@@ -2,9 +2,7 @@
 Local agent test — verifies the ReAct agent produces correct tiers for 3 reference leads.
 
 Usage:
-    export GEMINI_API_KEY=<your-key>
-    export VECTOR_INDEX_NAME=sentinel-profiles   # optional, default used
-    python scripts/test_agent.py
+    docker compose run --rm worker python scripts/test_agent.py
 
 Expected results:
   - VIP lead  → score ≥ 75
@@ -16,8 +14,7 @@ import os
 import sys
 import json
 
-# Add src/ai to path so we can import agent directly
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src", "ai"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
 from agent import enrich_lead  # noqa: E402
 

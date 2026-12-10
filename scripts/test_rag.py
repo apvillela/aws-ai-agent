@@ -1,31 +1,32 @@
 """
-Local RAG test script — verifies that S3 Vectors queries return semantically relevant results.
+RAG test script — verifies that pgvector queries return semantically relevant results.
 
 Usage:
-    export GEMINI_API_KEY=<your-key>
-    python scripts/test_rag.py
+    docker compose run --rm worker python scripts/test_rag.py
 
 Runs 4 test queries covering VIP, HOT, COLD, and ambiguous scenarios.
 
 Each case also pins the top match recorded against the previous Pinecone-backed index
-(`baseline_top_id` / `baseline_similarity`). S3 Vectors returns cosine *distance* where
+(`baseline_top_id` / `baseline_similarity`). pgvector's `<=>` returns cosine *distance* where
 Pinecone returned cosine *similarity*; if that conversion is ever dropped, similarities
 stay well-formed floats and only the ranking silently inverts — these baselines are what
 catches it.
 """
 
 import os
+import sys
 import time
-import boto3
+
+import numpy as np
 from google import genai
 from google.genai import types as genai_types
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+import db  # noqa: E402
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
 GEMINI_API_KEY   = os.environ["GEMINI_API_KEY"]
-VECTOR_BUCKET    = os.environ.get("VECTOR_BUCKET_NAME", "sentinel-profiles")
-INDEX_NAME       = os.environ.get("VECTOR_INDEX_NAME", "sentinel-profiles")
-REGION           = os.environ.get("AWS_REGION", "us-east-1")
 EMBEDDING_MODEL  = "gemini-embedding-001"
 EMBEDDING_DIM    = 1024
 TOP_K            = 3
@@ -85,31 +86,26 @@ def embed_query(text: str) -> list[float]:
 
 
 def to_similarity(distance: float) -> float:
-    """Mirrors agent.py:_to_similarity — S3 Vectors returns cosine distance."""
+    """Mirrors agent.py:_to_similarity — pgvector returns cosine distance."""
     return max(0.0, min(1.0 - distance, 1.0))
 
 
-def run_query(client, query_text: str, top_k: int = TOP_K) -> list[dict]:
-    vector = embed_query(query_text)
-    response = client.query_vectors(
-        vectorBucketName=VECTOR_BUCKET,
-        indexName=INDEX_NAME,
-        queryVector={"float32": vector},
-        topK=top_k,
-        returnMetadata=True,
-        returnDistance=True,
-    )
-    return response.get("vectors", [])
+def run_query(query_text: str, top_k: int = TOP_K) -> list[dict]:
+    vector = np.array(embed_query(query_text), dtype=np.float32)
+    return db.conn().execute(
+        "SELECT id, text, category, sector, embedding <=> %s AS distance "
+        "FROM profiles ORDER BY distance LIMIT %s",
+        (vector, top_k),
+    ).fetchall()
 
 
 def format_match(match) -> dict:
-    metadata = match.get("metadata") or {}
     return {
-        "id": match["key"],
+        "id": match["id"],
         "score": round(to_similarity(match["distance"]), 4),
-        "category": metadata.get("category", "unknown"),
-        "sector": metadata.get("sector", "unknown"),
-        "text_snippet": metadata.get("text", "")[:120] + "...",
+        "category": match["category"],
+        "sector": match["sector"],
+        "text_snippet": match["text"][:120] + "...",
     }
 
 
@@ -118,8 +114,7 @@ def format_match(match) -> dict:
 def main() -> None:
     print("=== Sentinel RAG Test Script ===\n")
 
-    client = boto3.client("s3vectors", region_name=REGION)
-    print(f"Querying index '{INDEX_NAME}' in vector bucket '{VECTOR_BUCKET}'\n")
+    print("Querying the pgvector `profiles` table\n")
 
     all_passed = True
 
@@ -127,7 +122,7 @@ def main() -> None:
         print(f"[Test {i+1}/{len(TEST_QUERIES)}] {test['label']}")
         print(f"  Query: {test['query']}")
 
-        matches = run_query(client, test["query"])
+        matches = run_query(test["query"])
 
         if not matches:
             print("  FAIL: No results returned! Run scripts/seed_vectors.py first.\n")

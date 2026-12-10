@@ -6,13 +6,11 @@ __pycache__/
 
 # Build outputs
 dist/
-.aws-sam/
 
 # Secrets — NEVER commit these
 .env
 env.local.json
 *-key.json
-gcp-key.json
 
 # OS
 .DS_Store

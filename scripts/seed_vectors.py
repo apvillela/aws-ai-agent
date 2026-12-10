@@ -1,33 +1,34 @@
 """
-One-time script to populate the S3 Vectors index with ideal customer profiles.
+Populates the pgvector `profiles` table with ideal customer profiles.
 
-The index itself is created by `sam deploy` (AWS::S3Vectors::Index in template.yaml) —
-this script only embeds and writes the profile documents into it.
+The table is created by app/schema.sql on the first `docker compose up` — this script
+only embeds and upserts the profile documents, so it is safe to re-run.
 
 Usage:
-    export GEMINI_API_KEY=<your-key>
-    python scripts/seed_vectors.py
+    docker compose run --rm worker python scripts/seed_vectors.py
 
 The script:
 1. Embeds each profile document using gemini-embedding-001 (dim=1024)
-2. Writes all vectors with metadata into the 'sentinel-profiles' index
-3. Verifies the vector count after writing
+2. Upserts every vector with its metadata into `profiles`
+3. Verifies the row count after writing
 """
 
 import os
+import sys
 import time
-import boto3
+
+import numpy as np
 from google import genai
 from google.genai import types as genai_types
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+import db  # noqa: E402
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
 GEMINI_API_KEY    = os.environ["GEMINI_API_KEY"]
-VECTOR_BUCKET     = os.environ.get("VECTOR_BUCKET_NAME", "sentinel-profiles")
-INDEX_NAME        = os.environ.get("VECTOR_INDEX_NAME", "sentinel-profiles")
 EMBEDDING_MODEL   = "gemini-embedding-001"
 EMBEDDING_DIM     = 1024
-REGION            = os.environ.get("AWS_REGION", "us-east-1")
 
 # ── Profile documents ─────────────────────────────────────────────────────────
 # 5 positive / high-score profiles, 5 sector-specific profiles, 4 red-flag profiles
@@ -319,64 +320,27 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
-def count_vectors(client) -> int:
-    """Page through the index and count what's actually stored."""
-    total, token = 0, None
-    while True:
-        kwargs = {"vectorBucketName": VECTOR_BUCKET, "indexName": INDEX_NAME, "maxResults": 500}
-        if token:
-            kwargs["nextToken"] = token
-        page = client.list_vectors(**kwargs)
-        total += len(page.get("vectors", []))
-        token = page.get("nextToken")
-        if not token:
-            return total
-
-
 def main() -> None:
-    print("=== Sentinel S3 Vectors Seeding Script ===\n")
+    print("=== Sentinel pgvector Seeding Script ===\n")
 
-    client = boto3.client("s3vectors", region_name=REGION)
-
-    # The index is provisioned by CloudFormation — fail loudly if it isn't there yet.
-    client.get_index(vectorBucketName=VECTOR_BUCKET, indexName=INDEX_NAME)
-    print(f"Index '{INDEX_NAME}' found in vector bucket '{VECTOR_BUCKET}'.\n")
-
-    # 1. Embed all profiles
     print(f"Embedding {len(PROFILES)} profiles with {EMBEDDING_MODEL}...")
-    texts = [p["text"] for p in PROFILES]
-    vectors = embed_texts(texts)
+    vectors = embed_texts([p["text"] for p in PROFILES])
     print(f"\nAll {len(vectors)} embeddings generated.\n")
 
-    # 2. Build the vector payload
-    payload = []
-    for profile, vector in zip(PROFILES, vectors):
-        payload.append({
-            "key": profile["id"],
-            "data": {"float32": vector},
-            "metadata": {
-                "text": profile["text"],
-                "category": profile["category"],
-                "sector": profile["sector"],
-                "size_range": profile["size_range"],
-                "budget": profile["budget"],
-            },
-        })
-
-    print(f"Writing {len(payload)} vectors to index '{INDEX_NAME}'...")
-    batch_size = 10
-    for i in range(0, len(payload), batch_size):
-        batch = payload[i:i + batch_size]
-        client.put_vectors(
-            vectorBucketName=VECTOR_BUCKET,
-            indexName=INDEX_NAME,
-            vectors=batch,
+    with db.conn().cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO profiles (id, embedding, text, category, sector, size_range, budget)
+            VALUES (%(id)s, %(embedding)s, %(text)s, %(category)s, %(sector)s, %(size_range)s, %(budget)s)
+            ON CONFLICT (id) DO UPDATE SET
+                embedding = EXCLUDED.embedding, text = EXCLUDED.text, category = EXCLUDED.category,
+                sector = EXCLUDED.sector, size_range = EXCLUDED.size_range, budget = EXCLUDED.budget
+            """,
+            [{**p, "embedding": np.array(v, dtype=np.float32)} for p, v in zip(PROFILES, vectors)],
         )
-        print(f"  Wrote batch {i // batch_size + 1} ({len(batch)} vectors)")
 
-    # 3. Verify — writes to S3 Vectors are strongly consistent, no wait needed
-    print(f"\n=== Index Stats ===")
-    print(f"total_vector_count: {count_vectors(client)}")
+    count = db.conn().execute("SELECT count(*) AS n FROM profiles").fetchone()["n"]
+    print(f"=== profiles row count: {count} ===")
     print("\nSeeding complete! Run scripts/test_rag.py to verify results.")
 
 
