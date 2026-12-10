@@ -45,5 +45,5 @@ def test_lexical_rag_finds_the_right_profile():
 
 def test_formatting():
     assert scoring.fmt_cnae("6201501") == "6201-5/01"
-    assert scoring.fmt_money(2_500_000) == "R$ 2,5 mi" and scoring.fmt_money(150_000) == "R$ 150 mil"
+    assert scoring.fmt_money(2_962_600_000) == "R$ 3,0 bi" and scoring.fmt_money(2_500_000) == "R$ 2,5 mi" and scoring.fmt_money(150_000) == "R$ 150 mil"
     assert scoring.employees_to_porte(250) == "DEMAIS" and scoring.employees_to_porte(None) is None

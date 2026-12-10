@@ -123,6 +123,8 @@ def fmt_cnae(code: str) -> str:
 
 
 def fmt_money(value: float) -> str:
+    if value >= 1_000_000_000:
+        return f"R$ {value / 1_000_000_000:.1f} bi".replace(".", ",")
     if value >= 1_000_000:
         return f"R$ {value / 1_000_000:.1f} mi".replace(".", ",")
     if value >= 1_000:

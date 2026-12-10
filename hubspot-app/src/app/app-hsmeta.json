@@ -1,0 +1,28 @@
+{
+  "uid": "sentinel_lead_scoring",
+  "type": "app",
+  "config": {
+    "name": "Sentinel: score de leads B2B",
+    "description": "Acha o CNPJ do lead pelo domínio do e-mail, com prova, compara os dados da Receita com o seu ICP e grava score, prioridade e motivo em português. Cria uma tarefa para o dono do contato quando o lead é HOT.",
+    "distribution": "marketplace",
+    "auth": {
+      "type": "oauth",
+      "redirectUrls": [
+        "https://SENTINEL_PUBLIC_HOST/hubspot/oauth/callback",
+        "http://localhost:8000/hubspot/oauth/callback"
+      ],
+      "requiredScopes": [
+        "crm.objects.contacts.read",
+        "crm.objects.contacts.write",
+        "crm.schemas.contacts.write"
+      ],
+      "optionalScopes": [],
+      "conditionallyRequiredScopes": []
+    },
+    "support": {
+      "supportEmail": "SUPPORT_EMAIL",
+      "documentationUrl": "https://SENTINEL_PUBLIC_HOST/docs",
+      "supportUrl": "https://SENTINEL_PUBLIC_HOST/suporte"
+    }
+  }
+}

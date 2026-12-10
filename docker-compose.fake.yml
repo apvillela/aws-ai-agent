@@ -1,0 +1,25 @@
+# Runs the stack against scripts/fake_hubspot.py instead of HubSpot: no account needed.
+#   TOKEN_ENCRYPTION_KEY=$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())') \
+#   docker compose -f docker-compose.yml -f docker-compose.fake.yml up -d --build
+x-fake-env: &fake-env
+  HUBSPOT_API_BASE: http://fake-hubspot:9090
+  HUBSPOT_AUTHORIZE_URL: http://localhost:${FAKE_PORT:-9090}/oauth/authorize
+  HUBSPOT_CLIENT_ID: fake-client-id
+  HUBSPOT_CLIENT_SECRET: fake-client-secret
+  HUBSPOT_REDIRECT_URI: http://localhost:${API_PORT:-8000}/hubspot/oauth/callback
+  WEBHOOK_URL: http://localhost:${API_PORT:-8000}/hubspot/webhook
+  TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?generate one, see the comment at the top}
+  HUBSPOT_POLL_ENABLED: "true"
+  HUBSPOT_POLL_MINUTES: "1"
+
+services:
+  fake-hubspot:
+    build: .
+    command: ["uvicorn", "fake_hubspot:app", "--app-dir", "scripts", "--host", "0.0.0.0", "--port", "9090"]
+    ports: ["${FAKE_PORT:-9090}:9090"]
+  api:
+    environment: *fake-env
+    depends_on: [fake-hubspot]
+  worker:
+    environment: *fake-env
+    depends_on: [fake-hubspot]

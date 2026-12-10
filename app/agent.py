@@ -20,6 +20,7 @@ name or full e-mail. The partner check (QSA) runs locally.
 import json
 import os
 import re
+import time
 from typing import Any
 
 import numpy as np
@@ -59,6 +60,24 @@ TOOL_DESCRIPTIONS = {
 
 class BudgetExceeded(Exception):
     pass
+
+
+# Circuit breaker: after a billing or rate-limit error (402, 429, RESOURCE_EXHAUSTED) the
+# worker stops calling Gemini for a while instead of paying a failed round-trip per lead.
+LLM_PAUSE_SECONDS = 600
+_llm_paused_until = 0.0
+
+
+def _llm_paused() -> bool:
+    return time.monotonic() < _llm_paused_until
+
+
+def _pause_llm_if_exhausted(exc: Exception) -> None:
+    global _llm_paused_until
+    text = str(exc)
+    if any(code in text for code in ("402", "429", "RESOURCE_EXHAUSTED")):
+        _llm_paused_until = time.monotonic() + LLM_PAUSE_SECONDS
+        print(f"LLM paused for {LLM_PAUSE_SECONDS}s after: {text[:80]}")
 
 
 class MemoryBudget:
@@ -276,13 +295,14 @@ def enrich_lead(lead: dict, icp: dict | None = None, icp_docs: list[dict] | None
     run = Run(lead, icp, icp_docs if icp_docs is not None else icp.get("perfis", []), tenant_id,
               cache, hot_threshold, rag_backend)
     text = None
-    if use_llm and os.environ.get("GEMINI_API_KEY"):
+    if use_llm and os.environ.get("GEMINI_API_KEY") and not _llm_paused():
         try:
             text = run_agent(run, budget or MemoryBudget(), client)
         except BudgetExceeded:
             print(f"LLM budget reached for tenant {tenant_id}: deterministic reason")
         except Exception as exc:  # 402 without credits, 429, 5xx, network: the score must still come out
             print(f"WARN: agent failed ({type(exc).__name__}: {str(exc)[:160]}); deterministic reason")
+            _pause_llm_if_exhausted(exc)
     return run.output(text)
 
 

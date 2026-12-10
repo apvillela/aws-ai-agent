@@ -130,7 +130,7 @@ def hot_task(job: dict) -> None:
     tenant = _tenant(job["tenant_id"])
     if not tenant or not tenant["create_hot_tasks"]:
         return
-    company = (p.get("company_name") or "empresa do lead").title()
+    company = (p.get("company_name") or "empresa do lead").title().rstrip(". ")
     task_id = hs.create_task(
         tenant, p["hubspot_contact_id"], p.get("owner_id"),
         subject=f"Lead HOT ({float(p['score']):.0f}): {company}. Ligar hoje",
