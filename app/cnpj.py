@@ -39,7 +39,7 @@ CACHE_TTL_DAYS = 30
 # Seconds between requests to the same host. CNPJá open and ReceitaWS publish tight free
 # limits (ReceitaWS answers X-RateLimit-Limit: 3 per minute).
 MIN_INTERVAL = {"brasilapi.com.br": 0.6, "open.cnpja.com": 13.0, "receitaws.com.br": 21.0,
-                "rdap.registro.br": 1.0}
+                "rdap.registro.br": 2.0}
 
 PERSONAL_DOMAINS = {
     "gmail.com", "googlemail.com", "hotmail.com", "hotmail.com.br", "outlook.com", "outlook.com.br",
@@ -429,11 +429,15 @@ def rdap_registrant(domain: str, cache=None) -> str | None:
         return None
     found = ""
     if r.status_code == 200:
-        for entity in r.json().get("entities") or []:
-            if "registrant" in (entity.get("roles") or []):
-                for pid in entity.get("publicIds") or []:
-                    if pid.get("type") == "cnpj" and valid(pid.get("identifier")):
-                        found = digits(pid["identifier"])
+        registrant_ids = [pid for entity in r.json().get("entities") or []
+                          if "registrant" in (entity.get("roles") or [])
+                          for pid in entity.get("publicIds") or []]
+        if not registrant_ids:
+            # Seen under load: a 200 with the registrant's ids left out. Unknown, not "no CNPJ".
+            return None
+        for pid in registrant_ids:
+            if pid.get("type") == "cnpj" and valid(pid.get("identifier")):
+                found = digits(pid["identifier"])
     elif r.status_code != 404:
         return None  # rate-limited or down: don't cache
     cache.set("rdap", domain, found)

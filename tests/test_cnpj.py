@@ -160,3 +160,12 @@ def test_ssrf_private_targets_and_redirects_are_not_fetched(web, monkeypatch):
     monkeypatch.undo()  # real resolver: loopback and link-local are refused
     assert not cnpj._public_host("http://127.0.0.1/") and not cnpj._public_host("http://169.254.169.254/")
     assert not cnpj._public_host("file:///etc/passwd")
+
+
+def test_rdap_answer_without_ids_is_not_cached_as_negative(web, tmp_path):
+    cache = cnpj.FileCache(str(tmp_path / "c.json"))
+    web.routes["https://rdap.registro.br/domain/acme.com.br"] = FakeResp(body={"entities": [{"roles": ["registrant"]}]})
+    assert cnpj.rdap_registrant("acme.com.br", cache) is None and cache.get("rdap", "acme.com.br") is None
+    web.routes["https://rdap.registro.br/domain/acme.com.br"] = FakeResp(
+        body={"entities": [{"roles": ["registrant"], "publicIds": [{"type": "cpf", "identifier": "***"}]}]})
+    assert cnpj.rdap_registrant("acme.com.br", cache) is None and cache.get("rdap", "acme.com.br") == ""
