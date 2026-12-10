@@ -71,6 +71,7 @@ ALTER TABLE leads ADD COLUMN IF NOT EXISTS email_domain text;
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS cnpj text;
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS cnpj_fonte text;
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS cnpj_prova text;
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS cnpj_evidencias jsonb;  -- [{fonte, pagina, url, trecho}] of public pages
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS empresa jsonb;     -- public Receita data, no partners
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS fatores jsonb;     -- score breakdown
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS owner_id text;

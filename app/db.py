@@ -220,9 +220,9 @@ LEAD_COLUMNS = [
     "lead_id", "tenant_id", "company_name", "sector", "company_size", "contact_email",
     "email_domain", "source", "hubspot_contact_id", "owner_id", "received_at", "score", "tier",
     "summary", "rag_similarity", "rag_context_snippet", "cnpj", "cnpj_fonte", "cnpj_prova",
-    "empresa", "fatores", "llm_used", "processed_at", "status",
+    "cnpj_evidencias", "empresa", "fatores", "llm_used", "processed_at", "status",
 ]
-JSON_COLUMNS = {"empresa", "fatores"}
+JSON_COLUMNS = {"empresa", "fatores", "cnpj_evidencias"}
 
 
 def upsert_lead(lead: dict[str, Any]) -> None:

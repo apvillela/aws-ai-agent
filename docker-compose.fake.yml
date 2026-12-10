@@ -11,6 +11,7 @@ x-fake-env: &fake-env
   TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?generate one, see the comment at the top}
   HUBSPOT_POLL_ENABLED: "true"
   HUBSPOT_POLL_MINUTES: "1"
+  USE_LLM: ${USE_LLM:-true}
 
 services:
   fake-hubspot:

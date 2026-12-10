@@ -222,6 +222,7 @@ class Run:
             "cnpj": found.get("cnpj"),
             "cnpj_fonte": found.get("fonte"),
             "cnpj_prova": cnpj.proof_text(found),
+            "cnpj_evidencias": found.get("evidencias") or None,
             "cnpj_confianca": found.get("confianca"),
             "empresa": found.get("empresa"),
             "email_domain": found.get("dominio"),

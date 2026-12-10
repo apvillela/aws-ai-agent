@@ -90,6 +90,7 @@ def enrich(job: dict) -> None:
         "cnpj":                result["cnpj"],
         "cnpj_fonte":          result["cnpj_fonte"],
         "cnpj_prova":          result["cnpj_prova"],
+        "cnpj_evidencias":     result["cnpj_evidencias"],
         "empresa":             result["empresa"],
         "fatores":             result["fatores"],
         "llm_used":            result["llm_used"],

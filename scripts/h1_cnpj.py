@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 import cnpj  # noqa: E402
 
 CACHE = os.path.join(os.path.dirname(__file__), "..", "data", "cache", "cnpj_cache.json")
-FIELDS = ["dominio", "empresa", "porte_estimado", "cnpj", "confianca", "fonte", "razao_social",
+FIELDS = ["email", "dominio", "tipo", "empresa", "porte_estimado", "cnpj", "confianca", "fonte", "razao_social",
           "nome_fantasia", "situacao", "prova", "observacao", "candidatos", "segundos"]
 
 
@@ -31,22 +31,26 @@ def run(path: str, out: str, cache_path: str = CACHE) -> None:
     rows = list(csv.DictReader(open(path, encoding="utf-8")))
     done = {}
     if os.path.exists(out):  # resumable: a rerun skips domains already answered
-        done = {r["dominio"]: r for r in csv.DictReader(open(out, encoding="utf-8"))}
+        done = {r.get("email") or r["dominio"]: r for r in csv.DictReader(open(out, encoding="utf-8"))}
     results = []
     for i, row in enumerate(rows, 1):
-        domain = row["dominio"].strip().lower()
-        if domain in done:
-            results.append(done[domain])
+        # Sample 1 lists domains; sample 2 lists lead e-mails (the domain may be a provider).
+        email = (row.get("email") or "").strip().lower()
+        domain = cnpj.email_domain(email) if email else row["dominio"].strip().lower()
+        key = email or domain
+        if key in done:
+            results.append(done[key])
             continue
         start = time.time()
         try:
-            r = cnpj.find(domain, cache=cache)
+            r = cnpj.find(email or domain, cache=cache)
         except Exception as exc:
             r = {"cnpj": None, "confianca": None, "fonte": None, "empresa": None, "candidatos": [],
                  "observacao": f"erro: {type(exc).__name__}: {exc}"[:200], "evidencias": []}
         empresa = r.get("empresa") or {}
         results.append({
-            "dominio": domain, "empresa": row.get("empresa", ""), "porte_estimado": row.get("porte_estimado", ""),
+            "email": email, "dominio": domain, "tipo": row.get("tipo", ""),
+            "empresa": row.get("empresa", ""), "porte_estimado": row.get("porte_estimado", ""),
             "cnpj": cnpj.fmt(r["cnpj"]) if r["cnpj"] else "", "confianca": r["confianca"] or "",
             "fonte": r["fonte"] or "", "razao_social": empresa.get("razao_social", ""),
             "nome_fantasia": empresa.get("nome_fantasia", ""), "situacao": empresa.get("situacao", ""),
@@ -70,9 +74,13 @@ def summarize(results: list[dict]) -> None:
     print(f"\n{n} domínios | CNPJ gravado (confiança alta): {len(written)} ({100 * len(written) / n:.0f}%)")
     print("confiança:", dict(Counter(r["confianca"] or "nenhum" for r in results)))
     print("fonte principal:", dict(Counter(r["fonte"] for r in written)))
-    by_size = Counter(r["porte_estimado"] for r in results)
-    hits = Counter(r["porte_estimado"] for r in written)
-    print("cobertura por porte:", {k: f"{hits[k]}/{v}" for k, v in by_size.items()})
+    for col in ("porte_estimado", "tipo"):
+        groups = Counter(r.get(col, "") for r in results)
+        hits = Counter(r.get(col, "") for r in written)
+        if any(groups):
+            print(f"cobertura por {col}:", {k: f"{hits[k]}/{v}" for k, v in groups.items() if k})
+    personal = sum(cnpj.is_personal(r["dominio"]) for r in results if r["dominio"])
+    print(f"e-mail de provedor/pessoal na amostra: {personal}/{n} (por construção da amostra, não mede a H1b)")
     secs = sorted(float(r["segundos"] or 0) for r in results)
     print(f"tempo por domínio: mediana {secs[len(secs) // 2]:.1f}s, p90 {secs[int(len(secs) * 0.9)]:.1f}s")
 
@@ -81,6 +89,12 @@ def evaluate(path: str) -> None:
     rows = list(csv.DictReader(open(path, encoding="utf-8")))
     n = len(rows)
     verdict = Counter(r["veredito"].strip() for r in rows)
+    if rows and "tipo" in rows[0]:
+        for tipo in sorted({r["tipo"] for r in rows}):
+            sub = [r for r in rows if r["tipo"] == tipo]
+            ok = sum(r["veredito"] == "certo" for r in sub)
+            bad = sum(r["veredito"] == "errado" for r in sub)
+            print(f"  {tipo:24} certo {ok}/{len(sub)}  errado {bad}")
     written = verdict["certo"] + verdict["errado"]
     print(f"{n} domínios conferidos: {dict(verdict)}")
     print(f"acerto (certo / todos): {verdict['certo']}/{n} = {100 * verdict['certo'] / n:.0f}%")
