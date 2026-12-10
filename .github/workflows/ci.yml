@@ -34,10 +34,14 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/leads -d '{}')
           [ "$code" = 403 ] || { echo "expected 403 without key, got $code"; exit 1; }
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/leads -H "x-api-key: $API_KEY" \
-            -d '{"company_name":"FinCore","sector":"fintech","company_size":200,"budget_signal":"high","contact_email":"cto@fincore.io"}')
+            -d '{"contact_email":"compras@example.com.br"}')
           [ "$code" = 202 ] || { echo "expected 202, got $code"; exit 1; }
           n=$(docker compose exec -T db psql -U sentinel -tAc "select count(*) from jobs where topic='enrich'")
           [ "$n" = 1 ] || { echo "expected 1 queued job, got $n"; exit 1; }
+
+      # Offline: throwaway database, fake HubSpot, cached CNPJ data, scripted Gemini.
+      - name: Unit and flow tests
+        run: docker compose run --rm -T -v "$PWD:/srv" worker python -m pytest -q -p no:cacheprovider tests
 
       - name: Integration tests
         if: github.event_name == 'workflow_dispatch' && inputs.run_integration_tests
@@ -45,7 +49,7 @@ jobs:
           docker compose run --rm -T worker python scripts/seed_vectors.py
           docker compose run --rm -T worker python scripts/test_rag.py | tee rag.log
           grep -q "All RAG tests PASSED" rag.log
-          docker compose run --rm -T worker python scripts/test_agent.py --quiet
+          docker compose run --rm -T worker python scripts/test_agent.py --llm
 
       - name: Logs on failure
         if: failure()

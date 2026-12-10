@@ -303,6 +303,10 @@ def enrich_lead(lead: dict, icp: dict | None = None, icp_docs: list[dict] | None
         except Exception as exc:  # 402 without credits, 429, 5xx, network: the score must still come out
             print(f"WARN: agent failed ({type(exc).__name__}: {str(exc)[:160]}); deterministic reason")
             _pause_llm_if_exhausted(exc)
+    if run.result is None:  # deterministic path: same tools, fixed order
+        run.identificar_empresa()
+        run.comparar_icp()
+        run.calcular_score()
     return run.output(text)
 
 
