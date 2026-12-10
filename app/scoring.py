@@ -125,6 +125,8 @@ def fmt_cnae(code: str) -> str:
 def fmt_money(value: float) -> str:
     if value >= 1_000_000_000:
         return f"R$ {value / 1_000_000_000:.1f} bi".replace(".", ",")
+    if value >= 100_000_000:
+        return f"R$ {value / 1_000_000:.0f} mi"
     if value >= 1_000_000:
         return f"R$ {value / 1_000_000:.1f} mi".replace(".", ",")
     if value >= 1_000:
@@ -178,19 +180,25 @@ def score(empresa: dict | None, ctx: dict, icp: dict, matches: list[dict],
     red_dominates = bool(red and (not pos or red["similaridade"] > pos["similaridade"])
                          and red["similaridade"] >= lo + span / 3)
 
-    fit, fit_why = 0.0, "atividade sem relação clara com o ICP"
+    fit, fit_why, fit_kind, fit_label = 0.0, "atividade sem relação clara com o ICP", "none", ""
     main_hit = _prefix_match(cnae, icp.get("cnae_alvo", {})) if cnae else None
     side_hit = next((h for c in (empresa or {}).get("cnaes_secundarios", [])
                      if (h := _prefix_match(c, icp.get("cnae_alvo", {})))), None)
     excluded = _prefix_match(cnae, icp.get("cnae_excluir", {})) if cnae else None
     if main_hit:
-        fit, fit_why = 40.0, f"atividade principal no ICP ({main_hit[1]})"
+        fit, fit_why, fit_kind, fit_label = 40.0, f"atividade principal no ICP ({main_hit[1]})", "main", main_hit[1]
     elif side_hit:
-        fit, fit_why = 25.0, f"atividade secundária no ICP ({side_hit[1]})"
+        fit, fit_why, fit_kind, fit_label = 25.0, f"atividade secundária no ICP ({side_hit[1]})", "side", side_hit[1]
     if not red_dominates and rag_points > fit:
-        fit, fit_why = rag_points, f"atividade parecida com o perfil do ICP: \"{(pos or {}).get('texto', '')[:70]}…\""
+        fit, fit_kind, fit_label = rag_points, "rag", (pos or {}).get("texto", "")
+        fit_why = f"atividade parecida com o perfil do ICP: \"{fit_label[:70]}…\""
     if red_dominates and not main_hit:
-        fit, fit_why = 0.0, f"atividade parecida com perfil fora do ICP: \"{(red or {}).get('texto', '')[:70]}…\""
+        fit, fit_kind, fit_label = 0.0, "red", (red or {}).get("texto", "")
+        fit_why = f"atividade parecida com perfil fora do ICP: \"{fit_label[:70]}…\""
+    if excluded and not main_hit:
+        fit_kind, fit_label = "excluded", excluded[1]
+    if not (matches or main_hit or side_hit):
+        fit_kind = "unknown"
     fatores["fit_icp"] = {"pontos": round(fit, 1), "max": 40, "motivo": fit_why,
                           "rag": {"backend": backend, "positivo": pos and pos["similaridade"],
                                   "red_flag": red and red["similaridade"]}}
@@ -240,18 +248,25 @@ def score(empresa: dict | None, ctx: dict, icp: dict, matches: list[dict],
 
     # Gates.
     situacao = (empresa or {}).get("situacao", "")
+    gates: list[str] = []
     if empresa and situacao and situacao != "ATIVA":
+        gates.append("situacao")
         caps.append((5, f"empresa {situacao} na Receita" + (f" desde {empresa['data_situacao']}" if empresa.get("data_situacao") else "")))
     if ctx.get("personal") and not empresa:
+        gates.append("pessoal")
         caps.append((15, f"e-mail pessoal ({ctx.get('email_domain') or 'sem domínio'}) e nenhum CNPJ informado: provável pessoa física"))
     if porte == "MEI" and not icp.get("portes", {}).get("MEI"):
+        gates.append("mei")
         caps.append((25, "é MEI, fora do ICP"))
     if excluded and not main_hit:
+        gates.append("cnae_excluido")
         caps.append((25, f"atividade principal excluída do ICP ({excluded[1]})"))
     ufs = icp.get("ufs") or []
     if empresa and ufs and empresa.get("uf") not in ufs:
+        gates.append("uf")
         caps.append((35, f"UF {empresa.get('uf')} fora da região atendida"))
     if not empresa and not ctx.get("personal"):
+        gates.append("sem_cnpj")
         caps.append((hot - 1, "CNPJ não confirmado com segurança: score parcial, sem dados da Receita"))
 
     for cap, why in caps:
@@ -264,27 +279,132 @@ def score(empresa: dict | None, ctx: dict, icp: dict, matches: list[dict],
     if any(cap < warm for cap, _ in caps):
         tier = "COLD"
 
+    facts = {"score": total, "tier": tier, "empresa": empresa, "porte": porte, "age": age, "capital": capital,
+             "fit_kind": fit_kind, "fit_label": fit_label, "gates": gates, "partner": bool(ctx.get("lead_is_partner")),
+             "domain": ctx.get("email_domain") or "", "found": ctx.get("cnpj") or {},
+             "numemployees": ctx.get("numemployees")}
     return {"score": total, "tier": tier, "fatores": fatores, "positivos": good, "negativos": bad,
-            "motivo": reason(total, tier, empresa, ctx, good, bad)}
+            "motivo": reason(facts)}
 
 
-def reason(total: float, tier: str, empresa: dict | None, ctx: dict, good: list[str], bad: list[str]) -> str:
-    """Short pt-BR explanation, facts only, strongest first."""
-    head = f"{tier} ({total:.0f}/100)."
-    if tier == "COLD" and bad:
-        body = " ".join(s[0].upper() + s[1:] + "." for s in bad[:2])
-    elif tier == "HOT":
-        body = "; ".join(good[:4])
-        body = body[0].upper() + body[1:] + "." if body else ""
+TIER_HEAD = {"HOT": "Lead quente", "WARM": "Lead morno", "COLD": "Lead frio"}
+PORTE_FRASE = {"MEI": "um MEI", "ME": "uma microempresa", "EPP": "uma empresa de pequeno porte",
+               "DEMAIS": "uma empresa de médio ou grande porte"}
+PROOF_LABEL = {"email_receita": "pelo e-mail cadastrado na Receita", "registro_br": "pelo registro.br (titular do domínio)",
+               "campo_formulario": "pelo CNPJ digitado no formulário", "home": "pelo rodapé do site",
+               "privacidade": "pela política de privacidade do site", "termos": "pelos termos de uso do site",
+               "contato": "pela página de contato do site", "sobre": "pela página institucional do site"}
+LOWER_WORDS = {"de", "da", "do", "das", "dos", "e", "em", "na", "no", "nas", "nos", "para", "com", "a", "o"}
+
+
+def headline(tier: str, total: float) -> str:
+    return f"{TIER_HEAD[tier]} ({total:.0f}/100)."
+
+
+def company_name(empresa: dict) -> str:
+    """'AGENDOR SERVICOS DE INTERNET LTDA' → 'Agendor Servicos de Internet Ltda'; fantasia first."""
+    raw = (empresa.get("nome_fantasia") or "").strip()
+    if not raw or raw.strip("*") == "":
+        raw = empresa.get("razao_social", "")
+    words = []
+    for i, w in enumerate(raw.split()):
+        lw = w.lower()
+        if i and lw in LOWER_WORDS:
+            words.append(lw)
+        elif w.upper() in ("S.A.", "S/A", "SA", "S.A", "ME", "EPP", "EIRELI") or (len(w) <= 3 and w.isupper() and i == 0):
+            words.append(w.upper())
+        else:
+            words.append(w[:1].upper() + w[1:].lower())
+    return " ".join(words)
+
+
+def _sentence_case(text: str) -> str:
+    text = (text or "").strip().rstrip(".")
+    return text[:1].lower() + text[1:] if text else ""
+
+
+def _date_br(iso: str | None) -> str:
+    try:
+        y, m, d = (iso or "")[:10].split("-")
+        return f"{d}/{m}/{y}"
+    except ValueError:
+        return ""
+
+
+def _join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " e " + items[-1] if items else ""
+
+
+def proof_sources(found: dict) -> list[str]:
+    labels = []
+    for e in found.get("evidencias") or [{"fonte": found.get("fonte")}]:
+        key = e.get("pagina") if e.get("fonte") == "site" else (e.get("fonte") or "")
+        if key and key.startswith("site_"):
+            key = key[5:]
+        label = PROOF_LABEL.get(key or "", "")
+        if label and label not in labels:
+            labels.append(label)
+    return labels
+
+
+def reason(f: dict) -> str:
+    """
+    The explanation a seller reads in the CRM, in plain pt-BR: who the company is (Receita),
+    how it fits the ICP, where the CNPJ came from, and what to do next. Built from facts only,
+    so it is the same text whether or not the LLM is available.
+    """
+    tier, e, gates = f["tier"], f["empresa"], f["gates"]
+    parts = [headline(tier, f["score"])]
+    action = {"HOT": "Ligue hoje.", "WARM": "Vale um contato para qualificar.", "COLD": "Não priorize."}[tier]
+
+    if "pessoal" in gates:
+        parts.append(f"E-mail pessoal ({f['domain'] or 'sem domínio'}) e nenhum CNPJ informado: provavelmente uma pessoa física.")
+        action = "Peça o CNPJ antes de investir tempo."
+    elif e:
+        nome = company_name(e)
+        if "situacao" in gates:
+            since = _date_br(e.get("data_situacao"))
+            parts.append(f"{nome} está {e['situacao'].lower()} na Receita" + (f" desde {since}" if since else "") +
+                         ": não tem como comprar.")
+            action = "Descarte."
+        else:
+            bits = [PORTE_FRASE.get(f["porte"] or "", "uma empresa")]
+            age = f["age"]
+            if age is not None:
+                bits.append(f"ativa há {age:.0f} anos" if age >= 1.5 else ("ativa há 1 ano" if age >= 1 else "aberta há menos de 1 ano"))
+            if f["capital"]:
+                bits.append(f"com capital social de {fmt_money(f['capital'])}")
+            parts.append(f"{nome} é {', '.join(bits)}.")
+            desc, cnae = _sentence_case(e.get("cnae_descricao", "")), fmt_cnae(e.get("cnae", ""))
+            label = f["fit_label"]
+            short = (label[:60].rsplit(" ", 1)[0] + "…") if len(label) > 60 else label
+            fit_sentence = {
+                "main": f"A atividade principal, {desc} (CNAE {cnae}), está no seu perfil de cliente ideal ({label}).",
+                "side": f"Uma atividade secundária está no seu perfil de cliente ideal ({label}); a principal é {desc}.",
+                "rag": f"A atividade, {desc} (CNAE {cnae}), se parece com o seu perfil ideal: \"{short}\".",
+                "red": f"A atividade, {desc} (CNAE {cnae}), se parece com um perfil que você não atende: \"{short}\".",
+                "excluded": f"A atividade principal, {desc} (CNAE {cnae}), está fora do seu perfil ({label}).",
+                "none": f"A atividade, {desc} (CNAE {cnae}), não tem relação clara com o seu perfil de cliente ideal.",
+            }.get(f["fit_kind"])
+            if fit_sentence and desc:
+                parts.append(fit_sentence)
+            if "mei" in gates:
+                parts.append("Por ser MEI, está fora do seu perfil.")
+            if "uf" in gates:
+                parts.append(f"A sede fica em {e.get('uf')}, fora da região que você atende.")
+        if f["partner"]:
+            parts.append("Quem se cadastrou é sócio da empresa.")
+        found = f["found"]
+        if found.get("cnpj"):
+            sources = proof_sources(found)
+            parts.append(f"CNPJ {fmt(found['cnpj'])} confirmado {_join(sources)}." if sources
+                         else f"CNPJ {fmt(found['cnpj'])}.")
     else:
-        body = ("A favor: " + "; ".join(good[:3]) + ". " if good else "") + \
-               ("Contra: " + "; ".join(bad[:2]) + "." if bad else "")
-    proof = ""
-    found = ctx.get("cnpj") or {}
-    if empresa and found.get("cnpj"):
-        name = empresa.get("nome_fantasia") or empresa.get("razao_social", "")
-        proof = f" CNPJ {fmt(found['cnpj'])} ({name.title()}) pelo {SOURCE_LABEL.get(str(found.get('fonte')), str(found.get('fonte')))}."
-        cnae = empresa.get("cnae")
-        if cnae:
-            proof += f" CNAE {fmt_cnae(cnae)}: {empresa.get('cnae_descricao', '')}."
-    return f"{head} {body}{proof}".strip()
+        estimate = ""
+        if f["numemployees"]:
+            estimate = f"; pelo número de funcionários no HubSpot, parece {PORTE_FRASE.get(f['porte'] or '', 'uma empresa')}"
+        parts.append(f"Não confirmamos o CNPJ de {f['domain']} com segurança: sem registro.br, rodapé ou e-mail na "
+                     f"Receita que batam, a nota usa só o que veio do HubSpot{estimate}.")
+        action = "Peça o CNPJ no formulário para confirmar a empresa."
+    parts.append(action)
+    return " ".join(parts)

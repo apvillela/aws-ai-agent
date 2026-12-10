@@ -57,7 +57,7 @@ def test_agent_plans_tools_and_explains_but_never_sets_the_score(file_cache):
     assert out["llm_used"] and out["score"] == base["score"] and out["tier"] == base["tier"] == "HOT"
     assert out["tools_called"] == ["identificar_empresa", "comparar_icp", "calcular_score"]
     # the model's own "99/100" is stripped; tier, score and proof come from the tools
-    assert out["summary"].startswith(f"HOT ({base['score']:.0f}/100). Indústria de plástico")
+    assert out["summary"].startswith(f"Lead quente ({base['score']:.0f}/100). Indústria de plástico")
     assert "registro.br" in out["summary"]
     assert budget.calls == 3 and budget.spent == pytest.approx(3 * agent.call_cost(agent.CHAT_MODEL, 900, 60))
     assert c.models.requests[0]["model"] == "gemini-2.5-flash-lite"

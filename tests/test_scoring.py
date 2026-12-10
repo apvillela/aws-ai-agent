@@ -16,13 +16,16 @@ def run(domain_or_none, personal=False, **ctx):
 def test_fit_company_is_hot_with_reason_and_proof():
     r = run("plastisul-teste.com.br", lead_is_partner=True)
     assert r["tier"] == "HOT" and r["score"] >= 70
-    assert r["motivo"].startswith("HOT (") and "CNPJ 23.456.789/0001" in r["motivo"]
-    assert "registro.br" in r["motivo"] and "sócio" in r["motivo"]
+    m = r["motivo"]
+    assert m.startswith("Lead quente (") and m.endswith("Ligue hoje.")
+    assert "Plastisul é uma empresa de médio ou grande porte, ativa há" in m
+    assert "capital social de R$ 5,0 mi" in m and "(CNAE 2229-3/99)" in m and "perfil de cliente ideal" in m
+    assert "CNPJ 23.456.789/0001-" in m and "registro.br" in m and "sócio da empresa" in m
 
 
 def test_gates_force_cold():
     assert run("baixada-teste.com.br")["score"] <= 5
-    assert "BAIXADA" in run("baixada-teste.com.br")["motivo"]
+    assert "baixada na Receita desde 10/01/2023" in run("baixada-teste.com.br")["motivo"]
     mei = run("mei-teste.com.br")
     assert mei["tier"] == "COLD" and "MEI" in mei["motivo"]
     food = run("lanches-teste.com.br")
@@ -34,7 +37,7 @@ def test_gates_force_cold():
 def test_unproven_cnpj_can_never_be_hot():
     r = run(None, numemployees=250, industry="industrial machinery")
     assert r["tier"] != "HOT" and r["score"] < 70
-    assert "CNPJ não confirmado" in r["motivo"]
+    assert "Não confirmamos o CNPJ de acme.com.br" in r["motivo"] and r["motivo"].endswith("confirmar a empresa.")
 
 
 def test_lexical_rag_finds_the_right_profile():
@@ -47,3 +50,9 @@ def test_formatting():
     assert scoring.fmt_cnae("6201501") == "6201-5/01"
     assert scoring.fmt_money(2_962_600_000) == "R$ 3,0 bi" and scoring.fmt_money(2_500_000) == "R$ 2,5 mi" and scoring.fmt_money(150_000) == "R$ 150 mil"
     assert scoring.employees_to_porte(250) == "DEMAIS" and scoring.employees_to_porte(None) is None
+
+
+def test_company_name_is_readable():
+    assert scoring.company_name({"razao_social": "AGENDOR SERVICOS DE INTERNET LTDA"}) == "Agendor Servicos de Internet Ltda"
+    assert scoring.company_name({"razao_social": "X LTDA", "nome_fantasia": "********"}) == "X Ltda"
+    assert scoring.company_name({"nome_fantasia": "TOTVS S.A."}) == "Totvs S.A."

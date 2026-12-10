@@ -211,8 +211,9 @@ class Run:
         r, found, top = self.result, self.found, (self.matches or [None])[0]
         motivo = r["motivo"]
         if llm_text:
-            proof = cnpj.proof_text(found)
-            motivo = f"{r['tier']} ({r['score']:.0f}/100). {llm_text.strip()}" + (f" {proof}." if proof else "")
+            sources = scoring.proof_sources(found) if found.get("cnpj") else []
+            proof = f" CNPJ {cnpj.fmt(found['cnpj'])} confirmado {scoring._join(sources)}." if sources else ""
+            motivo = f"{scoring.headline(r['tier'], r['score'])} {llm_text.strip()}{proof}"
         return {
             "score": r["score"],
             "tier": r["tier"],
@@ -233,7 +234,7 @@ class Run:
 
 def _clean_llm_text(text: str) -> str | None:
     text = re.sub(r"[*_`#]", "", text or "").strip()
-    text = re.sub(r"^(HOT|WARM|COLD)\s*(\(\d+(/100)?\))?[.:\s-]*", "", text, flags=re.I)
+    text = re.sub(r"^(HOT|WARM|COLD|lead (quente|morno|frio))\s*(\(\d+(/100)?\))?[.:\s-]*", "", text, flags=re.I)
     return text[:500] if len(text) >= 20 else None
 
 

@@ -86,9 +86,9 @@ def test_webhook_to_crm_with_hot_task(portal, fake_server):
     contacts = fake_portal(fake_server)["contacts"]
     hot, personal, closed = contacts["101"], contacts["102"], contacts["103"]
     assert hot["sentinel_tier"] == "HOT" and hot["sentinel_cnpj"] == "23.456.789/0001-" + hot["sentinel_cnpj"][-2:]
-    assert "registro.br" in hot["sentinel_cnpj_fonte"] and hot["sentinel_motivo"].startswith("HOT (")
+    assert "registro.br" in hot["sentinel_cnpj_fonte"] and hot["sentinel_motivo"].startswith("Lead quente (")
     assert personal["sentinel_tier"] == "COLD" and "pessoal" in personal["sentinel_motivo"]
-    assert closed["sentinel_tier"] == "COLD" and "BAIXADA" in closed["sentinel_motivo"]
+    assert closed["sentinel_tier"] == "COLD" and "baixada na Receita" in closed["sentinel_motivo"]
     assert hot["sentinel_scored_at"].isdigit()
 
     tasks = fake_portal(fake_server)["tasks"]
