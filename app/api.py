@@ -9,6 +9,7 @@ a request never waits on the Receita, a website or Gemini.
 import base64
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
@@ -44,7 +45,8 @@ app = FastAPI(title="Sentinel")
 
 def _authorized(request: Request) -> bool:
     # Fails closed: an unset API_KEY rejects everything rather than opening the endpoint.
-    return bool(API_KEY) and hmac.compare_digest(request.headers.get("x-api-key", ""), API_KEY)
+    given = request.headers.get("x-api-key", "").encode("utf-8", "replace")
+    return bool(API_KEY) and hmac.compare_digest(given, API_KEY.encode())
 
 
 @app.get("/health")
@@ -66,8 +68,9 @@ def validate_payload(body: object) -> tuple[list[str], dict | None]:
     if raw_cnpj not in (None, "") and not cnpj.valid(str(raw_cnpj)):
         errors.append("cnpj has invalid check digits")
     employees = body.get("numemployees")
-    if employees is not None and (not isinstance(employees, int) or isinstance(employees, bool) or employees < 0):
-        errors.append("numemployees must be a non-negative integer")
+    if employees is not None and (not isinstance(employees, int) or isinstance(employees, bool)
+                                  or not 0 <= employees <= 10_000_000):
+        errors.append("numemployees must be an integer between 0 and 10000000")
     for key in ("company_name", "industry", "contact_name"):
         if body.get(key) is not None and not isinstance(body[key], str):
             errors.append(f"{key} must be a string")
@@ -130,8 +133,9 @@ def make_state() -> str:
 def valid_state(state: str) -> bool:
     try:
         ts, nonce, sig = state.split(".")
-        return hmac.compare_digest(sig, _sign(f"{ts}.{nonce}")) and time.time() - int(ts) < STATE_MAX_AGE
-    except (ValueError, KeyError):
+        expected = _sign(f"{ts}.{nonce}").encode()
+        return hmac.compare_digest(sig.encode("utf-8", "replace"), expected) and time.time() - int(ts) < STATE_MAX_AGE
+    except (ValueError, KeyError, TypeError):
         return False
 
 
@@ -155,7 +159,7 @@ def _complete_install(code: str) -> dict:
 @app.get("/hubspot/oauth/callback")
 async def hubspot_callback(code: str = "", state: str = "", error: str = "") -> HTMLResponse:
     if error:
-        return HTMLResponse(f"<h1>Instalação cancelada</h1><p>{error[:100]}</p>", status_code=400)
+        return HTMLResponse(f"<h1>Instalação cancelada</h1><p>{html.escape(error[:100])}</p>", status_code=400)
     if not code or not valid_state(state):
         return HTMLResponse("<h1>Link de instalação inválido ou expirado</h1>", status_code=400)
     try:
@@ -218,9 +222,14 @@ def _handle_portal(hub_id: str, created: list[str], forgotten: list[str]) -> dic
         out["forgotten"] = db.conn().execute(
             "DELETE FROM leads WHERE tenant_id = %s AND hubspot_contact_id = ANY(%s)", (tenant["id"], forgotten)
         ).rowcount
-        # A job still waiting for this contact would otherwise score it again.
+        # A job still waiting for this contact would otherwise score it again; finished or
+        # dead ones keep their row (quota, dedup) but lose the contact's data.
         db.conn().execute(
             "DELETE FROM jobs WHERE tenant_id = %s AND status = 'pending' AND payload->>'hubspot_contact_id' = ANY(%s)",
+            (tenant["id"], forgotten),
+        )
+        db.conn().execute(
+            "UPDATE jobs SET payload = '{}'::jsonb WHERE tenant_id = %s AND payload->>'hubspot_contact_id' = ANY(%s)",
             (tenant["id"], forgotten),
         )
     if created:
@@ -279,8 +288,11 @@ async def hubspot_disconnect(request: Request) -> JSONResponse:
     """Disconnect a portal from our side: HubSpot uninstall + deletion of its data."""
     if not _authorized(request):
         return JSONResponse({"error": "Forbidden"}, status_code=403)
-    hub_id = (json.loads(await request.body() or b"{}") or {}).get("hub_id")
-    tenant = db.tenant_by_hub(hub_id) if hub_id else None
+    try:
+        hub_id = int((json.loads(await request.body() or b"{}") or {}).get("hub_id"))
+    except (ValueError, TypeError, AttributeError):
+        return JSONResponse({"error": "hub_id must be an integer"}, status_code=400)
+    tenant = db.tenant_by_hub(hub_id)
     if not tenant or tenant["status"] != "active":
         return JSONResponse({"error": "Unknown portal"}, status_code=404)
     try:

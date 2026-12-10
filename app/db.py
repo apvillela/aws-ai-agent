@@ -109,7 +109,9 @@ def enqueue_leads(tenant: dict, leads: list[dict]) -> dict:
         room = max(0, min(tenant["daily_lead_quota"] - usage["day"], month_cap - usage["month"]))
         for lead in leads:
             if room <= 0:
-                out["over_quota"] += 1
+                key = lead.get("dedup_key") or lead["lead_id"]
+                seen = conn().execute("SELECT 1 FROM jobs WHERE topic = 'enrich' AND dedup_key = %s", (key,)).fetchone()
+                out["duplicates" if seen else "over_quota"] += 1
                 continue
             if enqueue("enrich", [lead], tenant_id, [lead.get("dedup_key") or lead["lead_id"]]):
                 out["queued"] += 1
@@ -136,6 +138,19 @@ def enqueue_leads(tenant: dict, leads: list[dict]) -> dict:
 
 def claim(topic: str, limit: int = 1) -> list[dict]:
     """
+    A job whose lease expired after its last attempt (the worker died mid-job: OOM, hang)
+    is parked as dead here instead of being retried forever, each retry re-paying Gemini.
+    """
+    conn().execute(
+        "UPDATE jobs SET status = 'dead', last_error = coalesce(last_error, 'worker died on the last attempt') "
+        "WHERE topic = %s AND status = 'pending' AND attempts >= %s AND available_at <= now()",
+        (topic, MAX_ATTEMPTS),
+    )
+    return _claim(topic, limit)
+
+
+def _claim(topic: str, limit: int) -> list[dict]:
+    """
     Lease up to `limit` jobs. The lease is a timestamp, not a lock held open, so a slow
     Gemini call never keeps a transaction idle, and a crashed worker's jobs come back on
     their own once VISIBILITY_TIMEOUT passes.
@@ -147,14 +162,14 @@ def claim(topic: str, limit: int = 1) -> list[dict]:
             available_at = now() + make_interval(secs => %s)
         WHERE id IN (
             SELECT id FROM jobs
-            WHERE topic = %s AND status = 'pending' AND available_at <= now()
+            WHERE topic = %s AND status = 'pending' AND available_at <= now() AND attempts < %s
             ORDER BY id
             FOR UPDATE SKIP LOCKED
             LIMIT %s
         )
         RETURNING id, tenant_id, payload, attempts
         """,
-        (VISIBILITY_TIMEOUT, topic, limit),
+        (VISIBILITY_TIMEOUT, topic, MAX_ATTEMPTS, limit),
     ).fetchall()
 
 
@@ -172,6 +187,12 @@ def ack(job_ids: list[int]) -> None:
 
 
 def purge_old_jobs() -> int:
+    """Delete old finished jobs; old dead ones keep their dedup key but lose the contact's PII."""
+    conn().execute(
+        "UPDATE jobs SET payload = payload - %s::text[] WHERE status = 'dead' "
+        "AND created_at < now() - make_interval(days => %s)",
+        (PII_KEYS, DONE_RETENTION_DAYS),
+    )
     return conn().execute(
         "DELETE FROM jobs WHERE status = 'done' AND created_at < now() - make_interval(days => %s)",
         (DONE_RETENTION_DAYS,),
@@ -281,22 +302,27 @@ def icp_docs(tenant_id: int) -> list[dict]:
 def save_tokens(tenant_id: int, access: str, refresh: str, expires_in: int) -> None:
     conn().execute(
         "UPDATE tenants SET access_token_enc = %s, refresh_token_enc = %s, "
-        "token_expires_at = now() + make_interval(secs => %s) WHERE id = %s",
+        "token_expires_at = now() + make_interval(secs => %s) WHERE id = %s AND status = 'active'",
         (encrypt(access), encrypt(refresh), max(0, expires_in - 60), tenant_id),
     )
 
 
 def uninstall_tenant(tenant_id: int) -> dict:
     """
-    Delete everything held for a portal: leads, queued jobs, ICP documents, usage and
-    tokens. Only a tombstone (hub_id, status, dates) remains, so a reinstall is recognised.
+    Delete everything held for a portal: leads, pending jobs, ICP documents and tokens.
+    Finished and dead jobs stay with an empty payload, and LLM usage stays: neither holds
+    personal data, and keeping them means an uninstall/reinstall cycle can't reset the
+    quotas, the dedup keys or the LLM budget. A tombstone row (hub_id, status) remains.
     The public-company cache is not tenant data and stays.
     """
     with conn().transaction():
         counts = {
             table: conn().execute(f"DELETE FROM {table} WHERE tenant_id = %s", (tenant_id,)).rowcount
-            for table in ("leads", "jobs", "profiles", "llm_usage")
+            for table in ("leads", "profiles")
         }
+        counts["jobs"] = conn().execute(
+            "DELETE FROM jobs WHERE tenant_id = %s AND status = 'pending'", (tenant_id,)).rowcount
+        conn().execute("UPDATE jobs SET payload = '{}'::jsonb WHERE tenant_id = %s", (tenant_id,))
         conn().execute(
             "UPDATE tenants SET status = 'uninstalled', uninstalled_at = now(), access_token_enc = NULL, "
             "refresh_token_enc = NULL, token_expires_at = NULL, icp = '{}'::jsonb, name = 'removido' "

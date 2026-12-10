@@ -74,10 +74,10 @@ def _llm_paused() -> bool:
 
 def _pause_llm_if_exhausted(exc: Exception) -> None:
     global _llm_paused_until
-    text = str(exc)
-    if any(code in text for code in ("402", "429", "RESOURCE_EXHAUSTED")):
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code in (402, 429) or getattr(exc, "status", None) == "RESOURCE_EXHAUSTED":
         _llm_paused_until = time.monotonic() + LLM_PAUSE_SECONDS
-        print(f"LLM paused for {LLM_PAUSE_SECONDS}s after: {text[:80]}")
+        print(f"LLM paused for {LLM_PAUSE_SECONDS}s after HTTP {code}")
 
 
 class MemoryBudget:
@@ -158,16 +158,17 @@ class Run:
             if self.empresa and self.lead.get("contact_name"):
                 self.partner = cnpj.lead_is_partner(self.found["cnpj"], self.lead["contact_name"])
         e = self.empresa or {}
+        # Only labels and public registry fields reach the model: no URLs or page snippets
+        # (attacker-controlled text) and, for an MEI, not the razão social (the owner's name).
+        fields = ["nome_fantasia", "situacao", "porte", "cnae", "cnae_descricao", "data_abertura",
+                  "capital_social", "uf", "municipio"] + ([] if e.get("mei") else ["razao_social"])
         return {
             "dominio": self.found["dominio"],
             "email_pessoal": cnpj.is_personal(self.found["dominio"]) if self.found["dominio"] else True,
             "empresa_identificada": bool(self.empresa),
             "confianca": self.found["confianca"],
-            "prova": cnpj.proof_text(self.found),
-            "observacao": self.found["observacao"],
-            "empresa": {k: e.get(k) for k in ("razao_social", "nome_fantasia", "situacao", "porte", "cnae",
-                                              "cnae_descricao", "data_abertura", "capital_social", "uf",
-                                              "municipio")} if e else None,
+            "fontes_da_prova": sorted({ev["fonte"] for ev in self.found.get("evidencias") or []}),
+            "empresa": {k: e.get(k) for k in fields} if e else None,
             "contato_e_socio": self.partner,
         }
 

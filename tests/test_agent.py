@@ -78,12 +78,18 @@ def test_spent_budget_means_zero_calls(file_cache):
 
 def test_api_error_still_scores_and_pauses_the_llm(file_cache, monkeypatch):
     monkeypatch.setattr(agent, "_llm_paused_until", 0.0)
-    c = client([], raise_with=RuntimeError("402 RESOURCE_EXHAUSTED prepayment credits are depleted"))
+    class ClientError(Exception):
+        code, status = 402, "RESOURCE_EXHAUSTED"
+
+    c = client([], raise_with=ClientError("prepayment credits are depleted"))
     out = agent.enrich_lead(LEAD, cache=file_cache, budget=agent.MemoryBudget(1.0), client=c)
     assert not out["llm_used"] and out["score"] == baseline(file_cache)["score"]
     agent.enrich_lead(LEAD, cache=file_cache, budget=agent.MemoryBudget(1.0), client=c)
     assert len(c.models.requests) == 1  # second lead didn't call Gemini at all
     monkeypatch.setattr(agent, "_llm_paused_until", 0.0)
+    other = client([], raise_with=RuntimeError("timeout talking to 10.0.0.429:443"))
+    agent.enrich_lead(LEAD, cache=file_cache, budget=agent.MemoryBudget(1.0), client=other)
+    assert agent._llm_paused_until == 0.0  # digits in a message don't trip the breaker
 
 
 def test_unknown_tool_is_refused(file_cache):

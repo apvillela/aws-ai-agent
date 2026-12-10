@@ -21,7 +21,9 @@ import scoring
 from agent import enrich_lead
 
 IDLE_WAIT = 5
-POLL_ENABLED = os.environ.get("HUBSPOT_POLL_ENABLED", "false").lower() == "true"
+# On by default: it is what scores contacts deferred by the quota (the webhook already
+# answered 200 for them). Dedup keeps it from re-buying anything.
+POLL_ENABLED = os.environ.get("HUBSPOT_POLL_ENABLED", "true").lower() == "true"
 POLL_INTERVAL = int(os.environ.get("HUBSPOT_POLL_MINUTES", "15")) * 60
 USE_LLM = os.environ.get("USE_LLM", "true").lower() == "true"
 
@@ -99,27 +101,57 @@ def _epoch_ms(value: str | None) -> str | None:
     return str(int(datetime.fromisoformat(value).timestamp() * 1000))
 
 
+def _contact_update(job: dict) -> dict:
+    p = job["payload"]
+    properties = {
+        "sentinel_score": str(p["score"]) if p.get("score") is not None else None,
+        "sentinel_tier": p.get("tier"),
+        "sentinel_motivo": (p.get("summary") or "")[:hs.SUMMARY_MAX],
+        "sentinel_cnpj": cnpj.fmt(p["cnpj"]) if p.get("cnpj") else None,
+        "sentinel_cnpj_fonte": p.get("cnpj_prova") or None,
+        "sentinel_scored_at": _epoch_ms(p.get("processed_at")),
+    }
+    return {"id": p["hubspot_contact_id"], "properties": {k: v for k, v in properties.items() if v is not None}}
+
+
 def crm_sync(jobs: list[dict]) -> None:
-    by_tenant: dict[int, dict[str, dict]] = defaultdict(dict)
+    """
+    Per tenant, so one portal's revoked token or bad data never fails another portal's
+    jobs. Inside a tenant, a failed batch falls back to one call per contact, so a single
+    deleted or merged contact doesn't drag the other nine into the dead-letter state.
+    """
+    by_tenant: dict[int, list[dict]] = defaultdict(list)
     for job in jobs:
-        p = job["payload"]
-        properties = {
-            "sentinel_score": str(p["score"]) if p.get("score") is not None else None,
-            "sentinel_tier": p.get("tier"),
-            "sentinel_motivo": (p.get("summary") or "")[:hs.SUMMARY_MAX],
-            "sentinel_cnpj": cnpj.fmt(p["cnpj"]) if p.get("cnpj") else None,
-            "sentinel_cnpj_fonte": p.get("cnpj_prova") or None,
-            "sentinel_scored_at": _epoch_ms(p.get("processed_at")),
-        }
-        # Later jobs win: a batch can hold several revisions of one contact.
-        by_tenant[job["tenant_id"]][p["hubspot_contact_id"]] = {
-            "id": p["hubspot_contact_id"], "properties": {k: v for k, v in properties.items() if v is not None},
-        }
-    for tenant_id, updates in by_tenant.items():
+        by_tenant[job["tenant_id"]].append(job)
+    for tenant_id, tenant_jobs in by_tenant.items():
         tenant = _tenant(tenant_id)
-        if tenant:
-            hs.update_contacts(tenant, list(updates.values()))
-            print(f"Synced {len(updates)} contact(s) back to portal {tenant['hub_id']}")
+        if not tenant:
+            db.ack([j["id"] for j in tenant_jobs])
+            continue
+        # Later jobs win: a batch can hold several revisions of one contact.
+        latest = {j["payload"]["hubspot_contact_id"]: j for j in tenant_jobs}
+        try:
+            hs.update_contacts(tenant, [_contact_update(j) for j in latest.values()])
+            db.ack([j["id"] for j in tenant_jobs])
+            print(f"Synced {len(latest)} contact(s) back to portal {tenant['hub_id']}")
+            continue
+        except hs.Uninstalled:
+            print(f"Portal {tenant['hub_id']} revoked the app: deleting its data")
+            db.uninstall_tenant(tenant_id)
+            continue
+        except Exception as exc:
+            print(f"WARN crm_sync batch for portal {tenant['hub_id']} failed ({exc}); retrying one by one")
+        for contact_id, job in latest.items():
+            same_contact = [j for j in tenant_jobs if j["payload"]["hubspot_contact_id"] == contact_id]
+            try:
+                hs.update_contacts(tenant, [_contact_update(job)])
+                db.ack([j["id"] for j in same_contact])
+            except hs.Uninstalled:
+                db.uninstall_tenant(tenant_id)
+                break
+            except Exception as exc:
+                for j in same_contact:
+                    db.fail(j, f"{type(exc).__name__}: {exc}")
 
 
 # ── hot_task: a task in the owner's queue (at most one per contact) ───────────
@@ -149,13 +181,14 @@ def poll_hubspot() -> None:
     for tenant in db.active_hubspot_tenants():
         try:
             contacts = hs.search_unscored(tenant)
+            leads = [lead for lead in (hs.to_lead(c, tenant) for c in contacts) if lead]
+            result = hs.publish(tenant, leads)
+            print(f"Poll portal {tenant['hub_id']}: {len(contacts)} unscored, {result}")
         except hs.Uninstalled:
             print(f"Portal {tenant['hub_id']} revoked the app: deleting its data")
             db.uninstall_tenant(tenant["id"])
-            continue
-        leads = [lead for lead in (hs.to_lead(c, tenant) for c in contacts) if lead]
-        result = hs.publish(tenant, leads)
-        print(f"Poll portal {tenant['hub_id']}: {len(contacts)} unscored, {result}")
+        except Exception as exc:  # one broken portal must not stop the others from being polled
+            print(f"ERROR poll portal {tenant['hub_id']}: {type(exc).__name__}: {exc}")
 
 
 # ── Loop ──────────────────────────────────────────────────────────────────────
@@ -185,16 +218,7 @@ def drain() -> bool:
     batch = db.claim("crm_sync", limit=10)
     if batch:
         worked = True
-        try:
-            crm_sync(batch)
-            db.ack([j["id"] for j in batch])
-        except hs.Uninstalled:
-            for tenant_id in {j["tenant_id"] for j in batch}:
-                db.uninstall_tenant(tenant_id)
-        except Exception as exc:
-            print(f"ERROR crm_sync batch of {len(batch)}: {type(exc).__name__}: {exc}")
-            for job in batch:
-                db.fail(job, f"{type(exc).__name__}: {exc}")
+        crm_sync(batch)
     return worked
 
 

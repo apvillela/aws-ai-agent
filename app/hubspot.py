@@ -131,7 +131,11 @@ def _request(tenant: dict, method: str, path: str, **kwargs) -> requests.Respons
             **kwargs,
         )
         if response.status_code == 429 and attempt == 0:
-            time.sleep(float(response.headers.get("Retry-After", "2")))
+            try:
+                wait = float(response.headers.get("Retry-After", "2"))
+            except ValueError:  # an HTTP-date instead of seconds
+                wait = 2.0
+            time.sleep(min(max(wait, 0.0), 10.0))
             continue
         return response
     return response
@@ -214,7 +218,7 @@ def parse_employees(value: Any) -> int | None:
     """
     text = str(value or "").strip().replace(".", "")
     match = re.match(r"^(\d+)\s*(?:-\s*\d+|\+)?$", text)
-    return int(match.group(1)) if match else None
+    return min(int(match.group(1)), 10_000_000) if match else None
 
 
 def to_lead(contact: dict, tenant: dict) -> dict | None:

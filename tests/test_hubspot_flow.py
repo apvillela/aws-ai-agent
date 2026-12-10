@@ -155,9 +155,12 @@ def test_uninstall_in_hubspot_deletes_the_portal_data(portal, fake_server):
     worker.poll_hubspot()  # refresh → invalid_grant → treated as uninstall
     t = dbm.get_tenant(tenant["id"])
     assert t["status"] == "uninstalled" and t["refresh_token_enc"] is None and t["icp"] == {}
-    for table in ("leads", "jobs", "profiles"):
+    for table in ("leads", "profiles"):
         assert dbm.conn().execute(f"SELECT count(*) AS n FROM {table} WHERE tenant_id = %s",
                                   (tenant["id"],)).fetchone()["n"] == 0
+    # Finished jobs survive with no payload: quotas and dedup can't be reset by reinstalling.
+    left = dbm.conn().execute("SELECT status, payload FROM jobs WHERE tenant_id = %s", (tenant["id"],)).fetchall()
+    assert left and all(j["status"] != "pending" and j["payload"] == {} for j in left)
     # Reinstalling works and starts clean.
     assert install(client, fake_server)["status"] == "active"
 
@@ -168,7 +171,7 @@ def test_job_in_flight_cannot_resurrect_an_uninstalled_tenant(portal):
     dbm.upsert_lead({"lead_id": "hs-4242-9", "tenant_id": tenant["id"], "hubspot_contact_id": "9",
                      "score": 90, "tier": "HOT", "status": "enriched"})
     assert dbm.conn().execute("SELECT count(*) AS n FROM leads").fetchone()["n"] == 0
-    assert dbm.conn().execute("SELECT count(*) AS n FROM jobs WHERE tenant_id = %s",
+    assert dbm.conn().execute("SELECT count(*) AS n FROM jobs WHERE tenant_id = %s AND status = 'pending'",
                               (tenant["id"],)).fetchone()["n"] == 0
 
 
@@ -203,3 +206,38 @@ def test_demo_endpoint(clean_db):
     assert row["tier"] in ("HOT", "WARM") and row["cnpj_fonte"] in ("site_home", "registro_br")
     dbm.conn().execute("UPDATE tenants SET daily_lead_quota = 1 WHERE id = 1")
     assert client.post("/leads", json={"contact_email": "x@metalfix-teste.com.br"}, headers=h).status_code == 429
+
+
+def test_one_bad_portal_or_contact_does_not_poison_the_others(portal, fake_server):
+    client, tenant = portal
+    other = install(client, fake_server, hub=5151)
+    worker.drain()
+    requests.post(f"{fake_server}/_test/contacts/5151", json=[{"id": "301", "email": "contato@metalfix-teste.com.br"}])
+    for hub, cid in ((HUB, 101), (HUB, 104), (5151, 301)):
+        signed_webhook(client, [{"portalId": hub, "objectId": cid, "subscriptionType": "contact.creation"}])
+    for _ in range(3):  # enrich only; the syncs run together below
+        for job in dbm.claim("enrich", limit=1):
+            worker._run(job, worker.enrich)
+    # Contact 104 is deleted in HubSpot before the sync; portal 5151 revokes the app.
+    import fake_hubspot
+    fake_hubspot.state["portals"][HUB]["contacts"].pop("104")
+    requests.post(f"{fake_server}/_test/revoke/5151")
+    dbm.conn().execute("UPDATE tenants SET token_expires_at = now() - interval '1 minute' WHERE id = %s", (other["id"],))
+    drain()
+    assert dbm.get_tenant(other["id"])["status"] == "uninstalled"
+    assert dbm.get_tenant(tenant["id"])["status"] == "active"
+    assert fake_portal(fake_server)["contacts"]["101"]["sentinel_tier"] == "HOT"
+    failed = dbm.conn().execute("SELECT payload->>'hubspot_contact_id' AS c FROM jobs WHERE topic = 'crm_sync' "
+                                "AND status = 'pending' AND last_error IS NOT NULL").fetchall()
+    assert [f["c"] for f in failed] == ["104"]
+
+
+def test_xss_and_bad_input_on_public_endpoints(clean_db):
+    client = TestClient(api.app)
+    r = client.get("/hubspot/oauth/callback", params={"error": "<img src=x onerror=alert(1)>"})
+    assert r.status_code == 400 and "<img" not in r.text
+    assert client.post("/leads", headers={"x-api-key": "chave-ç".encode("latin-1")}, json={}).status_code == 403
+    assert client.get("/hubspot/oauth/callback", params={"code": "x", "state": "1.2.ç"}).status_code == 400
+    h = {"x-api-key": "test-key"}
+    assert client.post("/hubspot/disconnect", content=b"not json", headers=h).status_code == 400
+    assert client.post("/leads", json={"contact_email": "a@b.com", "numemployees": 10**12}, headers=h).status_code == 400

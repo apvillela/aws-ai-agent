@@ -42,7 +42,7 @@ crm_sync ─► sentinel_score, _tier, _motivo, _cnpj, _cnpj_fonte, _scored_at
 | `HUBSPOT_CLIENT_ID` / `_SECRET` / `_REDIRECT_URI` | OAuth + webhook HMAC (secret) |
 | `TOKEN_ENCRYPTION_KEY` | Fernet key for tokens at rest; missing = fail closed |
 | `HUBSPOT_API_BASE`, `HUBSPOT_AUTHORIZE_URL` | point at the fake server in tests |
-| `HUBSPOT_POLL_ENABLED` / `_MINUTES`, `WEBHOOK_URL` | poller, proxy URL for HMAC |
+| `HUBSPOT_POLL_ENABLED` (default true) / `_MINUTES`, `WEBHOOK_URL` | poller (also scores quota-deferred leads), proxy URL for HMAC |
 | `CNPJ_OFFLINE=1` | cache only, no network (tests, backtest `--offline`) |
 
 ## Common tasks
