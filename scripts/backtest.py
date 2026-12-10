@@ -110,7 +110,10 @@ def summarize(rows: list[dict]) -> dict:
           f"{len(rows) - len(closed)} em aberto, fora da conta)")
     if won:
         print(f"{len(hot_won)} dos {len(won)} negócios ganhos seriam HOT ({100 * len(hot_won) / len(won):.0f}%).")
-    for tier, items in by_tier.items():
+    if not closed:  # no outcome column: just the ranking's shape
+        print("Sem resultados fechados; distribuição:",
+              ", ".join(f"{t} {sum(r['tier'] == t for r in rows)}" for t in ("HOT", "WARM", "COLD")))
+    for tier, items in (by_tier.items() if closed else []):
         wins = sum(r["resultado_real"] == "won" for r in items)
         rate = wins / len(items) if items else 0
         lift = f", {rate / base_rate:.1f}x a média".replace(".", ",") if base_rate and items else ""

@@ -18,7 +18,7 @@ def test_fit_company_is_hot_with_reason_and_proof():
     assert r["tier"] == "HOT" and r["score"] >= 70
     m = r["motivo"]
     assert m.startswith("Lead quente (") and m.endswith("Ligue hoje.")
-    assert "Plastisul é uma empresa de porte Demais na Receita (não é ME nem EPP), ativa há" in m
+    assert "Plastisul é uma empresa de porte Demais (nem ME, nem EPP), ativa há" in m
     assert "capital social de R$ 5,0 mi" in m and "(CNAE 2229-3/99)" in m and "perfil de cliente ideal" in m
     assert "CNPJ 23.456.789/0001-" in m and "registro.br" in m and "sócio da empresa" in m
 
@@ -31,7 +31,7 @@ def test_gates_force_cold():
     food = run("lanches-teste.com.br")
     assert food["tier"] == "COLD" and food["score"] <= 25
     personal = run(None, personal=True)
-    assert personal["tier"] == "COLD" and "e-mail pessoal" in personal["motivo"].lower()
+    assert personal["tier"] == "COLD" and "provedor gratuito" in personal["motivo"]
 
 
 def test_unproven_cnpj_can_never_be_hot():
@@ -56,6 +56,7 @@ def test_company_name_is_readable():
     assert scoring.company_name({"razao_social": "AGENDOR SERVICOS DE INTERNET LTDA"}) == "Agendor Servicos de Internet Ltda"
     assert scoring.company_name({"razao_social": "X LTDA", "nome_fantasia": "********"}) == "X Ltda"
     assert scoring.company_name({"nome_fantasia": "TOTVS S.A."}) == "Totvs S.A."
+    assert scoring.company_name({"razao_social": "SLIM 3D TECNOLOGIA"}) == "Slim 3D Tecnologia"
 
 
 def test_closed_cnpj_on_a_live_domain_asks_to_confirm():

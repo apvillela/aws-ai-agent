@@ -1,31 +1,31 @@
-email,empresa
-contato@finnet.com.br,Finnet
-contato@blaise.com.br,Blaise
-contato@metalfrio.com.br,Metalfrio
-contato@mozaiko.io,Mozaiko
-contato@vtex.com,VTEX
-contato@wilsonsons.com.br,Wilson Sons
-contato@contraktor.com.br,Contraktor
-contato@qulture.rocks,Qulture.Rocks
-contato@na5.com.br,NA5
-contato@w3.haus,W3haus
-contato@biexplorer.com.br,BI Explorer
-contato@schulz.com.br,Schulz
-contato@aconcaia.com,Aconcaia
-contato@nortrez.com,Nortrez
-contato@mkt4sales.com,Mkt4Sales
-contato@sistemabiodata.com.br,Sistema Biodata
-contato@agendor.com.br,Agendor
-contato@sankhya.com.br,Sankhya
-contato@eggtech.com.br,Eggtech
-contato@contaazul.com,Conta Azul
-contato@insightsalesglobal.com,Insight Sales
-contato@bhub.com,BHub
-contato@projuris.com.br,Projuris
-contato@tropicalhub.co,Tropical Hub
-contato@atak.com.br,Atak Sistemas
-contato@cirna.com.br,Cirna
-lead001.teste@gmail.com,
-lead002.teste@gmail.com,
-lead003.teste@gmail.com,
-lead004.teste@gmail.com,
+email,empresa,tipo
+lead009.teste@gmail.com,,pessoal_ficticio
+comercial@dallabona.com.br,Dallabona Máquinas,pme_site_proprio
+contato@saframax.com,Saframax,pme_site_proprio
+hidraultec@hidraultec.com.br,Hidraultec,pme_site_proprio
+comercial@ftz.com.br,Futurize Máquinas,media
+mkt@topindustria.com.br,ICLA,email_diferente_do_site
+vendas@carpan.com.br,Carpan,pme_site_proprio
+comercial@industriasbecker.com.br,Indústrias Becker,pme_site_proprio
+comercial@glixquimica.com.br,Glix Química,pme_site_proprio
+atendimento@alternativamt.com.br,Alternativa MT,pme_site_proprio
+industriaflecha@gmail.com,Indústria Flecha (Flecha Têxtil),provedor_generico
+global@globalspindle.com.br,Global Spindle,pme_site_proprio
+vendas@gaidzinski.com.br,Gaidzinski Máquinas,pme_site_proprio
+lead002.teste@hotmail.com,,pessoal_ficticio
+contato@anysorting.com.br,Anysorting (Anysort Brasil),email_diferente_do_site
+cortesa@cortesa.com.br,Metalúrgica Cortesa,media
+lead010.teste@hotmail.com,,pessoal_ficticio
+contato@plastiweber.com.br,Plastiweber,pme_site_proprio
+comercial@kmsistemas.com.br,KM Sistemas,pme_site_proprio
+marketing@superprobettanin.com.br,SuperPro Bettanin,media
+contato@anin.ind.br,Anin Papéis Especiais,media
+texbi.br@gmail.com,TexBi,provedor_generico
+vendas@busa.com.br,Busa,media
+comercial@eorganiza.com.br,Organiza Têxtil,email_diferente_do_site
+contato@lopescastelo.adv.br,Lopes & Castelo Sociedade de Advogados,pme_site_proprio
+comercial02@grifit.com.br,Benefit Dispensers (Grupo Grifit),email_diferente_do_site
+comercial@neweletric.eng.br,New Eletric,pme_site_proprio
+marketing@consistem.com.br,Consistem Sistemas,media
+comercial@lidear.com.br,Lidear,pme_site_proprio
+comercialcleobem.maquinas@gmail.com,Cleobem Máquinas,provedor_generico

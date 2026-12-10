@@ -294,7 +294,7 @@ def score(empresa: dict | None, ctx: dict, icp: dict, matches: list[dict],
 
 TIER_HEAD = {"HOT": "Lead quente", "WARM": "Lead morno", "COLD": "Lead frio"}
 PORTE_FRASE = {"MEI": "um MEI", "ME": "uma microempresa", "EPP": "uma empresa de pequeno porte",
-               "DEMAIS": "uma empresa de porte Demais na Receita (não é ME nem EPP)"}
+               "DEMAIS": "uma empresa de porte Demais (nem ME, nem EPP)"}
 PROOF_LABEL = {"email_receita": "pelo e-mail cadastrado na Receita", "registro_br": "pelo registro.br (titular do domínio)",
                "campo_formulario": "pelo CNPJ digitado no formulário", "home": "pelo rodapé do site",
                "privacidade": "pela política de privacidade do site", "termos": "pelos termos de uso do site",
@@ -316,7 +316,8 @@ def company_name(empresa: dict) -> str:
         lw = w.lower()
         if i and lw in LOWER_WORDS:
             words.append(lw)
-        elif w.upper() in ("S.A.", "S/A", "SA", "S.A", "ME", "EPP", "EIRELI") or (len(w) <= 3 and w.isupper() and i == 0):
+        elif w.upper() in ("S.A.", "S/A", "SA", "S.A", "ME", "EPP", "EIRELI") or (len(w) <= 3 and w.isupper() and i == 0) \
+                or (any(ch.isdigit() for ch in w) and len(w) <= 4):
             words.append(w.upper())
         else:
             words.append(w[:1].upper() + w[1:].lower())
@@ -363,7 +364,8 @@ def reason(f: dict) -> str:
     action = {"HOT": "Ligue hoje.", "WARM": "Vale um contato para qualificar.", "COLD": "Não priorize."}[tier]
 
     if "pessoal" in gates:
-        parts.append(f"E-mail pessoal ({f['domain'] or 'sem domínio'}) e nenhum CNPJ informado: provavelmente uma pessoa física.")
+        parts.append(f"E-mail de provedor gratuito ({f['domain'] or 'sem domínio'}) e nenhum CNPJ informado: pode ser "
+                     "uma pessoa física ou uma empresa pequena sem domínio próprio, e não há como confirmar qual.")
         action = "Peça o CNPJ antes de investir tempo."
     elif e:
         nome = company_name(e)
