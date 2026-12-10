@@ -212,11 +212,17 @@ def journal_files(offset: str | None):
     None), oldest first. Each response points to a short-lived file URL; the caller saves
     the offset after handling each file, so a crash resumes where it stopped.
     """
-    current = offset
+    current, restarted = offset, False
     for _ in range(MAX_JOURNAL_FILES):
         path = (f"/webhooks-journal/journal/{API_VERSION}/offset/{current}/next" if current
                 else f"/webhooks-journal/journal/{API_VERSION}/earliest")
         response = _app_request("GET", path)
+        if response.status_code == 404 and current and not restarted:
+            # The saved offset aged out (HubSpot keeps 3 days): start again from the oldest
+            # entry still kept. Re-applying an uninstall is harmless (installed_at guard).
+            print(f"Journal offset {current} expired; restarting from the earliest entry")
+            current, restarted = None, True
+            continue
         if response.status_code in (204, 404):
             return
         response.raise_for_status()

@@ -265,3 +265,11 @@ def test_old_uninstall_event_does_not_remove_a_reinstalled_portal(portal, fake_s
     reinstalled = install(client, fake_server)  # before the worker read the journal
     assert worker.read_lifecycle_journal() == 0
     assert dbm.get_tenant(reinstalled["id"])["status"] == "active"
+
+
+def test_expired_journal_offset_restarts_from_the_earliest(portal, fake_server):
+    client, tenant = portal
+    dbm.save_journal_offset("00000000-0000-0000-0000-000000000000")  # aged out on HubSpot's side
+    requests.post(f"{fake_server}/_test/uninstall/{HUB}")
+    assert worker.read_lifecycle_journal() == 1
+    assert dbm.get_tenant(tenant["id"])["status"] == "uninstalled"

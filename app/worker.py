@@ -253,17 +253,17 @@ def main() -> None:
     listener.execute("LISTEN jobs")
 
     # With several workers running, only the one holding this lock runs the poller.
-    is_scheduler = POLL_ENABLED and db.conn().execute(
+    is_scheduler = (POLL_ENABLED or JOURNAL_ENABLED) and db.conn().execute(
         "SELECT pg_try_advisory_lock(hashtext('sentinel-hubspot-poll')) AS ok"
     ).fetchone()["ok"]
     next_poll = time.monotonic()
     next_journal = time.monotonic()
     next_purge = time.monotonic()
 
-    print(f"Worker started (hubspot poll: {'on' if is_scheduler else 'off'}, "
+    print(f"Worker started (hubspot poll: {'on' if is_scheduler and POLL_ENABLED else 'off'}, "
           f"uninstall journal: {'on' if is_scheduler and JOURNAL_ENABLED else 'off'}, llm: {USE_LLM})")
     while True:
-        if is_scheduler and time.monotonic() >= next_poll:
+        if is_scheduler and POLL_ENABLED and time.monotonic() >= next_poll:
             next_poll = time.monotonic() + POLL_INTERVAL
             try:
                 poll_hubspot()
