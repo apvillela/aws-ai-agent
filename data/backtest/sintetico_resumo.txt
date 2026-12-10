@@ -1,0 +1,17 @@
+
+Backtest Sentinel: 80 leads (25 ganhos, 50 perdidos, 5 em aberto, fora da conta)
+17 dos 25 negócios ganhos seriam HOT (68%).
+  HOT :  27 leads,  17 ganhos (taxa de ganho 63%, 1,9x a média)
+  WARM:   6 leads,   1 ganhos (taxa de ganho 17%, 0,5x a média)
+  COLD:  42 leads,   7 ganhos (taxa de ganho 17%, 0,5x a média)
+Concordância par a par (ganho acima de perdido): 76%
+CNPJ achado com prova: 56/80; e-mail pessoal: 16
+Ganhos que não seriam HOT:
+  - NORTELINE28: WARM (57/100). A favor: empresa de pequeno porte; empresa com 10 anos. Contra: atividade parecida com o perfil do ICP: "Serviços profissiona
+  - SERRAFORTE: COLD (25/100). Atividade principal excluída do ICP (alimentação (bares e restaurantes)). Atividade sem relação clara com o ICP. CNPJ 97.908.
+  - SULNORT: COLD (25/100). É MEI, fora do ICP. Capital social R$ 5 mil. CNPJ 50.527.182/0001-21 (Sulnort) pelo titular do domínio no registro.br. CNAE 2
+  - TECNOMEC: COLD (25/100). Atividade principal excluída do ICP (varejo). Atividade parecida com perfil fora do ICP: "Varejo para consumidor final: lojas
+  - Forjaforte: COLD (14/100). CNPJ não confirmado com segurança: score parcial, sem dados da Receita.
+  - Valemec: COLD (14/100). CNPJ não confirmado com segurança: score parcial, sem dados da Receita.
+  - Valeflex: COLD (14/100). CNPJ não confirmado com segurança: score parcial, sem dados da Receita.
+  - hotmail.com: COLD (10/100). E-mail pessoal (hotmail.com) e nenhum CNPJ informado: provável pessoa física.

@@ -192,7 +192,8 @@ def score(empresa: dict | None, ctx: dict, icp: dict, matches: list[dict],
     fatores["fit_icp"] = {"pontos": round(fit, 1), "max": 40, "motivo": fit_why,
                           "rag": {"backend": backend, "positivo": pos and pos["similaridade"],
                                   "red_flag": red and red["similaridade"]}}
-    (good if fit >= 25 else bad).append(fit_why)
+    if matches or main_hit or side_hit:  # nothing to compare (no company, no industry): say nothing
+        (good if fit >= 25 else bad).append(fit_why)
 
     # Porte: from the Receita, or a HubSpot headcount range when no CNPJ was proven.
     porte = (empresa or {}).get("porte") or employees_to_porte(ctx.get("numemployees"))
@@ -200,7 +201,8 @@ def score(empresa: dict | None, ctx: dict, icp: dict, matches: list[dict],
     porte_why = (PORTE_LABEL.get(porte, porte) + ("" if empresa else " (pelo nº de funcionários no HubSpot)")) \
         if porte else "porte desconhecido"
     fatores["porte"] = {"pontos": round(porte_pts, 1), "max": 20, "motivo": porte_why}
-    (good if porte_pts >= 12 else bad).append(porte_why)
+    if porte and porte != "MEI":  # MEI is reported once, by its gate
+        (good if porte_pts >= 12 else bad).append(porte_why)
 
     # Age and capital only exist with a Receita record.
     age = age_years((empresa or {}).get("data_abertura"))
