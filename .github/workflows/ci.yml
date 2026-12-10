@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main, postgres]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_integration_tests:
+        description: "Seed pgvector and run RAG/agent tests against live Gemini"
+        type: boolean
+        default: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      API_KEY: ci-key
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || 'unset' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write .env
+        run: |
+          echo "API_KEY=$API_KEY" > .env
+          echo "GEMINI_API_KEY=$GEMINI_API_KEY" >> .env
+
+      - name: Start stack
+        run: docker compose up -d --build --wait db api
+
+      # No Gemini needed: proves auth, validation, the queue insert and the schema.
+      - name: Smoke test
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/leads -d '{}')
+          [ "$code" = 403 ] || { echo "expected 403 without key, got $code"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/leads -H "x-api-key: $API_KEY" \
+            -d '{"company_name":"FinCore","sector":"fintech","company_size":200,"budget_signal":"high","contact_email":"cto@fincore.io"}')
+          [ "$code" = 202 ] || { echo "expected 202, got $code"; exit 1; }
+          n=$(docker compose exec -T db psql -U sentinel -tAc "select count(*) from jobs where topic='enrich'")
+          [ "$n" = 1 ] || { echo "expected 1 queued job, got $n"; exit 1; }
+
+      - name: Integration tests
+        if: github.event_name == 'workflow_dispatch' && inputs.run_integration_tests
+        run: |
+          docker compose run --rm -T worker python scripts/seed_vectors.py
+          docker compose run --rm -T worker python scripts/test_rag.py | tee rag.log
+          grep -q "All RAG tests PASSED" rag.log
+          docker compose run --rm -T worker python scripts/test_agent.py --quiet
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
