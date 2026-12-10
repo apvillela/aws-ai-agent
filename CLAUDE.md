@@ -68,7 +68,7 @@ crm_sync ─► sentinel_score, _tier, _motivo, _cnpj, _cnpj_fonte, _scored_at
 - **Don't delete finished jobs.** Quotas count `jobs` rows (`enrich`, per tenant, day and month).
 - **Quota lives only in `db.enqueue_leads`.** Every ingest path must call it (or `hubspot.publish`), never `db.enqueue("enrich", ...)` directly.
 - **The LLM never produces the number.** Tools take no arguments; score/tier come from `scoring.score`; LLM text is prefixed with the real tier/score and suffixed with the deterministic proof.
-- **LGPD.** QSA read live only for the partner check, never cached; Receita e-mails reduced to domains; contact name and full e-mail never sent to Gemini. Uninstall (`db.uninstall_tenant`) deletes leads, jobs, ICP docs, usage, tokens.
+- **LGPD.** QSA read live only for the partner check, never cached; Receita e-mails reduced to domains; contact name and full e-mail never sent to Gemini. Uninstall (`db.uninstall_tenant`) deletes leads, pending jobs, ICP docs and tokens; finished jobs keep an empty payload and `llm_usage` stays, so a reinstall can't reset quotas or budget.
 - **CNPJ written only at `confianca == "alta"`.** Don't loosen rules by looking at `data/h1` results (it is the test set); use a fresh domain list.
 - **Don't hold a transaction across Gemini or HTTP.** `claim()` leases by timestamp.
 - **`schema.sql` runs only on an empty volume**; changes must be idempotent (`IF NOT EXISTS`).

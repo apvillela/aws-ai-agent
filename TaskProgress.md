@@ -324,3 +324,30 @@ Roteiro: `~/ALLPROJECTS/_analises/sentinel.md`. Trabalho autônomo da noite de 2
 - [ ] Conta de desenvolvedor HubSpot (SMS/CAPTCHA) e portal de teste
 - [ ] Domínio + VPS com HTTPS para o `targetUrl` do webhook e o redirect OAuth
 - [ ] ME + contador, termos revisados por advogado
+
+---
+
+## Step 13: Segunda rodada (2026-12-10) ✅
+
+### 1. H1 sem o viés da lista ✅
+- [x] Amostra 2 (`data/h1/amostra2.csv`): 100 e-mails de contato tirados de catálogos de feiras e diretórios industriais (Febratex, Higiexpo, FIEMG, Fimma, Intermach, AgroBrasília, SIMEC-CE): 50 PMEs com site próprio, 15 médias, 12 com e-mail em domínio diferente do site, 13 em provedor gratuito, 10 pessoais fictícios; 12 UFs (SC/SP/RS somam 57 de 90); montada às cegas quanto ao CNPJ
+- [x] **55/100 gravados** (71% dos 77 com domínio próprio; 0/23 provedor/pessoal, esperado), **55/55 certos** na conferência à mão (`conferencia2.csv`); 2 ambíguos (o e-mail é de outra empresa do mesmo grupo/cidade que a marca do catálogo) → 53/55 = 96% na leitura estrita
+- [x] Conferência independente (agente Sonnet) de 30 da amostra 1: **30/30 certos** (`conferencia_independente.csv`); achou o aurum.com.br exibindo CNPJ baixado → regra nova
+- [ ] H1b: a fração de e-mail pessoal em leads reais continua sem medida (na amostra é por construção). Na amostra 2, 13 de 90 empresas publicam e-mail de provedor: o campo CNPJ no formulário importa
+
+### 2. Desinstalação pelo formato atual ✅
+- [x] Journal de webhooks: token `client_credentials`, assinatura `APP_LIFECYCLE_EVENT` 4-1916193 por portal na instalação (re-tentada a cada hora), leitura a cada 60 s com offset em `journal_state`, reinício se o offset expirar, evento antigo não derruba reinstalação; renovação de token (`invalid_grant`) segue como reserva
+- [x] Servidor falso com journal + 4 testes
+
+### 3. Motivo sem IA ✅
+- [x] Frases em pt-BR: quem é a empresa (porte, idade, capital), encaixe no ICP com CNAE, prova do CNPJ ("pelo registro.br e pelo rodapé do site") e próxima ação ("Ligue hoje", "Peça o CNPJ...")
+- [x] Casos: provedor gratuito, CNPJ não confirmado, baixada (descarte) x inapta/suspensa (regularizar), CNPJ baixado em domínio ativo ("confirme antes de descartar")
+- [x] 20 exemplos reais em `docs/lancamento/exemplos-de-motivo.md`
+
+### 4. Demonstração sem conta ✅
+- [x] `make demo`: Compose + HubSpot falso, instala o portal 4242, 30 leads reais da amostra 2 pelo webhook assinado, relatório `demo/relatorio.html` (ficha estilo comprovante da Receita, carimbo por tier); rodado: 30 leads em ~150 s, 12 quentes, 15 CNPJs com prova, 12 tarefas
+- [x] Conferido em 375px; prints em `~/ALLPROJECTS/_prints/sentinel/`
+
+### 5. Revisão cética ✅
+- [x] 9 grupos de achados corrigidos: `occurredAt` robusto, worker reconstruído no demo, re-assinatura, motivo sem "médio/grande porte" nem "descarte" para inapta, demo que falha cedo e conta só CNPJ achado pelo domínio, chave da demo preguiçosa, teto de tempo do journal, migração automática no start do worker, links só http(s)
+- [x] 63 testes offline

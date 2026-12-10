@@ -27,9 +27,11 @@ worker: enrich ─► agent (Gemini, native tool calls, pinned model, cost cap)
 
 | Check | Result | Reproduce |
 |---|---|---|
-| CNPJ found from the domain, 100 real Brazilian B2B domains | **66/100 written** (high confidence only), **66/66 right** on a hand check | `python scripts/h1_cnpj.py data/h1/dominios.csv` · `--avaliar data/h1/conferencia.csv` |
+| CNPJ found from the domain, sample 1: 100 real B2B domains (tech-heavy, tidy sites) | **66/100 written** (high confidence only), **66/66 right** on a hand check; independent check of 30: 30/30 | `python scripts/h1_cnpj.py data/h1/dominios.csv` · `--avaliar data/h1/conferencia.csv` |
+| Same, sample 2: 100 lead-like e-mails of Brazilian SMBs (trade-fair catalogs; 13 at free providers, 10 fictitious personal) | **55/100 written** (55/77 with a company domain, 0/23 provider/personal), **55/55 right** (53/55 strict) | `python scripts/h1_cnpj.py data/h1/amostra2.csv --out data/h1/resultado2.csv` · `--avaliar data/h1/conferencia2.csv` |
+| Demo for a video, no HubSpot account | `make demo`: fake HubSpot, 30 real leads of sample 2, report in `demo/relatorio.html` | `make demo` · `make demo-down` |
 | Backtest CLI on a synthetic CSV (80 leads) | "17 dos 25 negócios ganhos seriam HOT" — demo data, proves the tool, not the model | `python scripts/backtest.py data/backtest/sintetico.csv --icp data/backtest/sintetico_icp.json --cache data/backtest/sintetico_cache.json --offline` |
-| Full flow against a fake HubSpot (install → webhook → score → write-back → task → uninstall) | 44 offline tests | `docker compose run --rm -v "$PWD:/srv" worker python -m pytest -q tests` |
+| Full flow against a fake HubSpot (install → webhook → score → write-back → task → uninstall via journal or refresh) | 63 offline tests | `docker compose run --rm -v "$PWD:/srv" worker python -m pytest -q tests` |
 
 ## Score (0–100), deterministic
 
