@@ -56,3 +56,11 @@ def test_company_name_is_readable():
     assert scoring.company_name({"razao_social": "AGENDOR SERVICOS DE INTERNET LTDA"}) == "Agendor Servicos de Internet Ltda"
     assert scoring.company_name({"razao_social": "X LTDA", "nome_fantasia": "********"}) == "X Ltda"
     assert scoring.company_name({"nome_fantasia": "TOTVS S.A."}) == "Totvs S.A."
+
+
+def test_closed_cnpj_on_a_live_domain_asks_to_confirm():
+    empresa = COMPANIES["baixada-teste.com.br"]
+    found = {"cnpj": empresa["cnpj"], "fonte": "site_home", "evidencias": [{"fonte": "site", "pagina": "home"}]}
+    r = scoring.score(empresa, {"email_domain": "baixada-teste.com.br", "personal": False, "cnpj": found}, ICP, [])
+    assert r["tier"] == "COLD" and r["score"] <= 30
+    assert "domínio segue ativo" in r["motivo"] and r["motivo"].endswith("Confirme o CNPJ antes de descartar.")

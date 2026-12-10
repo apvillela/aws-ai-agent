@@ -250,8 +250,13 @@ def score(empresa: dict | None, ctx: dict, icp: dict, matches: list[dict],
     situacao = (empresa or {}).get("situacao", "")
     gates: list[str] = []
     if empresa and situacao and situacao != "ATIVA":
-        gates.append("situacao")
-        caps.append((5, f"empresa {situacao} na Receita" + (f" desde {empresa['data_situacao']}" if empresa.get("data_situacao") else "")))
+        # A closed CNPJ shown by a domain that is still paid for and online often means the
+        # business moved to another CNPJ: still cold, but "confirm", not "discard".
+        sources = {e.get("fonte") for e in (ctx.get("cnpj") or {}).get("evidencias") or []}
+        live_domain = bool(sources & {"site", "registro_br", "email_receita"})
+        gates.append("situacao_dominio_ativo" if live_domain else "situacao")
+        caps.append((30 if live_domain else 5, f"empresa {situacao} na Receita" +
+                     (f" desde {empresa['data_situacao']}" if empresa.get("data_situacao") else "")))
     if ctx.get("personal") and not empresa:
         gates.append("pessoal")
         caps.append((15, f"e-mail pessoal ({ctx.get('email_domain') or 'sem domínio'}) e nenhum CNPJ informado: provável pessoa física"))
@@ -367,6 +372,12 @@ def reason(f: dict) -> str:
             parts.append(f"{nome} está {e['situacao'].lower()} na Receita" + (f" desde {since}" if since else "") +
                          ": não tem como comprar.")
             action = "Descarte."
+        elif "situacao_dominio_ativo" in gates:
+            since = _date_br(e.get("data_situacao"))
+            parts.append(f"O CNPJ ligado a {f['domain']} ({nome}) está {e['situacao'].lower()} na Receita" +
+                         (f" desde {since}" if since else "") + ", mas o domínio segue ativo: a empresa pode "
+                         "operar hoje com outro CNPJ.")
+            action = "Confirme o CNPJ antes de descartar."
         else:
             bits = [PORTE_FRASE.get(f["porte"] or "", "uma empresa")]
             age = f["age"]

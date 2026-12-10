@@ -1,0 +1,31 @@
+dominio,cnpj,veredito,fontes_usadas,nota
+advbox.com.br,30.750.260/0001-45,certo,site footer;brasilapi,footer cita o CNPJ; razão ADVBOX CONSULTORIA E TECNOLOGIA LTDA (fantasia ADVBOX); RDAP registrant é CPF (não confrontável)
+agendor.com.br,15.515.900/0001-49,certo,rdap;brasilapi,"registrant RDAP = CNPJ; AGENDOR SERVICOS DE INTERNET LTDA, fantasia AGENDOR"
+aokiinova.com.br,29.620.220/0001-08,certo,rdap;brasilapi,"registrant RDAP = CNPJ; AOKI INOVA ... SISTEMAS LTDA, fantasia AOKI INOVA SISTEMAS ERP"
+arauterm.com.br,91.802.629/0001-00,certo,rdap;brasilapi,registrant RDAP = CNPJ; ARAUTERM EQUIPAMENTOS TERMO METALURGICOS LTDA
+asrconsult.com.br,13.250.313/0001-40,certo,site footer;brasilapi,footer cita o CNPJ; ASR CONSULT SUPORTE EM TI LTDA (fantasia ASR SISTEMAS); RDAP registrant é CPF
+atak.com.br,73.500.290/0001-06,certo,rdap;site footer;brasilapi,"registrant RDAP = CNPJ e footer cita o CNPJ; razão N.P.A. INFORMATICA LTDA (Londrina) sem fantasia, marca Atak"
+aurum.com.br,65.694.739/0001-96,certo,rdap;site footer;brasilapi,"footer ""© Aurum Software Ltda CNPJ 65694739/0001-96"" e registrant RDAP iguais; ATENÇÃO: Receita marca o CNPJ como BAIXADA desde 2020-11-30 (site ainda o exibe; entidade ativa pode ter outro CNPJ - não achado)"
+bhub.com,42.330.545/0001-06,certo,site footer;brasilapi,footer cita o CNPJ; BHUB SERVICOS E TECNOLOGIA LTDA (fantasia BHUB.AI); .com sem RDAP de CNPJ
+biexplorer.com.br,34.168.707/0001-23,certo,rdap;site footer;brasilapi,"footer ""A2M Consultoria Digital Ltda CNPJ 34.168.707/0001-23""; registrant RDAP igual; fantasia BI EXPLORER"
+bluesoft.com.br,04.563.634/0001-03,certo,rdap;brasilapi,registrant RDAP = CNPJ; BLUESOFT CONSULTORIA EM INFORMATICA LTDA
+celcoin.com.br,13.935.893/0001-09,certo,rdap;brasilapi,"registrant RDAP = CNPJ; CELCOIN INSTITUICAO DE PAGAMENTO S.A., fantasia CELCOIN"
+contaazul.com,47.381.104/0001-57,certo,site footer;brasilapi,"grupo: footer cita ""Contaazul Instituicao de Pagamento Ltda (47.381.104/0001-57)"" (braço de pagamentos); o operador do software é ""Contaazul Software LTDA"" (Joinville), CNPJ não exibido no site e não verificado - CNPJ pode divergir do esperado para leads de software"
+contraktor.com.br,25.124.220/0001-58,certo,rdap;brasilapi,registrant RDAP = CNPJ; CONTRAKTOR - TECNOLOGIA S/A
+crmpiperun.com,08.692.236/0001-48,certo,site footer;brasilapi,"footer cita o CNPJ; PIPERUN LTDA, fantasia PIPERUN"
+hookdig.com,19.651.000/0001-80,certo,site privacy policy;brasilapi,política de privacidade: controlador HOOK MARKETING DIGITAL LTDA (Hook Digital) CNPJ 19.651.000/0001-80
+ikatec.com.br,18.716.151/0001-06,certo,site footer;brasilapi,footer cita o CNPJ; IKATEC ENGENHARIA DE SOFTWARE LTDA; RDAP registrant é CPF
+letsflow.com.br,47.520.940/0001-75,certo,rdap;brasilapi,registrant RDAP = CNPJ; LETSFLOW CONSULTORIA EM TECNOLOGIA LTDA
+locaweb.com.br,02.351.877/0001-52,certo,rdap;brasilapi,"grupo: registrant RDAP = CNPJ; LWSA S/A (holding do grupo Locaweb, fantasia LOCAWEB) - matriz SP"
+makeitsimple.com.br,44.391.470/0001-07,certo,rdap;brasilapi,registrant RDAP = CNPJ; fantasia MAKEITSIMPLE (razão FABRICA DE EMPRESAS INVESTIMENTOS E PARTICIPACOES LTDA - holding/veículo da marca); site sem CNPJ
+mkt4sales.com,28.096.095/0001-08,certo,site footer;brasilapi,footer cita o CNPJ; MKT4SALES NEGOCIOS EMPRESARIAIS LTDA
+ploomes.com,17.682.570/0001-01,certo,site privacy policy;brasilapi,política de privacidade: PLOOMES SISTEMAS EMPRESARIAIS S.A. CNPJ 17.682.570/0001-01
+prevensistem.com.br,07.641.159/0002-15,certo,rdap;brasilapi;site,"FILIAL (0002, Lages-SC); registrant RDAP = este CNPJ; fantasia PREVENSISTEM SISTEMAS DE DETECAO E EXTIN. DE INCENDIO; razão PREVER SISTEMAS DO SUL; footer do site traz CNPJ placeholder 00.000.000/0000-00"
+qitech.com.br,32.402.502/0001-35,certo,site footer;rdap;brasilapi,grupo: footer cita QI Sociedade de Crédito Direto S.A. (32.402.502/0001-35); RDAP registrant é outra do grupo (42.770.550/0001-30 QI PARTICIPACOES LTDA)
+qulture.rocks,20.893.135/0001-30,certo,site footer;brasilapi,footer cita o CNPJ; QULTURE INFORMATICA LTDA
+sistemabiodata.com.br,13.619.592/0001-76,certo,rdap;site;brasilapi,"registrant RDAP = CNPJ; site: ""Sistema Biodata é um produto da Project One Sistemas""; PROJECT ONE SISTEMAS LTDA"
+solinte.com.br,43.102.945/0001-27,certo,rdap;site footer;brasilapi,registrant RDAP e footer = CNPJ; SOLINTE SOLUCOES INTELIGENTES RS LTDA (loja online de ferramentas/industrial; CNAE varejo ferragens)
+totvs.com,53.113.791/0001-22,certo,site footer;brasilapi,footer cita o CNPJ; TOTVS S.A. (matriz SP)
+wilsonsons.com.br,33.411.794/0001-35,certo,rdap;brasilapi;site,"grupo: registrant RDAP = CNPJ (WILSON SONS SHIPPING SERVICES LTDA, agenciamento marítimo, Rio); site é o institucional do grupo Wilson Sons e não exibe CNPJ - evidência só RDAP+nome, confiança média; holding do grupo pode ser outro CNPJ"
+wimol.com.br,01.146.818/0001-80,certo,rdap;brasilapi,registrant RDAP = CNPJ; WIMOL INDUSTRIA DE MOLAS LTDA
+zapisp.com.br,44.037.213/0001-63,certo,site footer;brasilapi,footer cita o CNPJ; ZAPISP DESENVOLVIMENTO E LICENCIAMENTO DE SOFTWARES LTDA; RDAP registrant é CPF
