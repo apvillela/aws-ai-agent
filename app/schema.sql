@@ -151,6 +151,15 @@ END $$ LANGUAGE plpgsql;
 CREATE OR REPLACE TRIGGER leads_crm_sync
     AFTER INSERT OR UPDATE ON leads FOR EACH ROW EXECUTE FUNCTION enqueue_crm_sync();
 
+-- ── HubSpot webhooks journal (app lifecycle: uninstall) ─────────────────────
+-- Where the worker stopped reading the journal. Journal files are kept by HubSpot for 3 days.
+
+CREATE TABLE IF NOT EXISTS journal_state (
+    id          integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    last_offset text,
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
 -- ── Caches and cost accounting ───────────────────────────────────────────────
 
 -- Public company data only (Receita record without partners, registro.br, site scan).

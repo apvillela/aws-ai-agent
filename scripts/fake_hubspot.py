@@ -12,6 +12,8 @@ association type 204). Test-only routes live under /_test.
 
 import itertools
 import secrets
+import uuid
+from datetime import datetime, timezone
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Request
@@ -36,6 +38,9 @@ def reset() -> None:
         "installed": set(),
         "calls": [],
         "expires_in": 1800,
+        "app_tokens": set(),  # client_credentials tokens (webhooks journal)
+        "subscriptions": [],  # journal subscriptions
+        "journal": [],        # [{"offset", "journalEvents", "publishedAt"}], oldest first
     })
 
 
@@ -88,6 +93,12 @@ async def token(request: Request) -> JSONResponse:
             return JSONResponse({"error": "invalid_grant", "error_description": "bad code"}, status_code=400)
         state["installed"].add(hub)
         return JSONResponse(_issue(hub))
+    if form.get("grant_type") == "client_credentials":
+        if "developer.webhooks_journal.read" not in (form.get("scope") or "").split():
+            return JSONResponse({"error": "invalid_scope"}, status_code=400)
+        token = "app-" + secrets.token_hex(8)
+        state["app_tokens"].add(token)
+        return JSONResponse({"token_type": "bearer", "access_token": token, "expires_in": 1800})
     if form.get("grant_type") == "refresh_token":
         hub = state["refresh"].get(form.get("refresh_token"))
         if hub is None or hub not in state["installed"]:
@@ -216,6 +227,66 @@ async def create_task(request: Request):
     return JSONResponse(task, status_code=201)
 
 
+# ── Webhooks journal (app lifecycle) ──────────────────────────────────────────
+
+def _app_auth(request: Request) -> bool:
+    token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    state["calls"].append({"method": request.method, "path": request.url.path, "hub": "app"})
+    return token in state["app_tokens"]
+
+
+@app.get(f"/webhooks-journal/subscriptions/{V}")
+def list_subscriptions(request: Request):
+    if not _app_auth(request):
+        return _unauthorized()
+    return {"results": state["subscriptions"]}
+
+
+@app.post(f"/webhooks-journal/subscriptions/{V}")
+async def create_subscription(request: Request):
+    if not _app_auth(request):
+        return _unauthorized()
+    body = await request.json()
+    if body.get("subscriptionType") != "APP_LIFECYCLE_EVENT" or body.get("eventTypeId") not in ("4-1909196", "4-1916193"):
+        return JSONResponse({"status": "error", "category": "VALIDATION_ERROR"}, status_code=400)
+    sub = {"id": str(next(_ids)), "appId": 1, **body, "createdAt": datetime.now(timezone.utc).isoformat()}
+    state["subscriptions"].append(sub)
+    return JSONResponse(sub, status_code=201)
+
+
+def _pointer(request: Request, entry: dict) -> dict:
+    return {"url": f"{str(request.base_url).rstrip('/')}/_journal/files/{entry['offset']}",
+            "expiresAt": datetime.now(timezone.utc).isoformat(), "currentOffset": entry["offset"]}
+
+
+@app.get(f"/webhooks-journal/journal/{V}/earliest")
+def journal_earliest(request: Request):
+    if not _app_auth(request):
+        return _unauthorized()
+    if not state["journal"]:
+        return JSONResponse(None, status_code=204)
+    return _pointer(request, state["journal"][0])
+
+
+@app.get(f"/webhooks-journal/journal/{V}/offset/{{offset}}/next")
+def journal_next(offset: str, request: Request):
+    if not _app_auth(request):
+        return _unauthorized()
+    offsets = [e["offset"] for e in state["journal"]]
+    if offset not in offsets:
+        return JSONResponse({"status": "error", "category": "OBJECT_NOT_FOUND"}, status_code=404)
+    i = offsets.index(offset) + 1
+    if i >= len(offsets):
+        return JSONResponse(None, status_code=204)
+    return _pointer(request, state["journal"][i])
+
+
+@app.get("/_journal/files/{offset}")
+def journal_file(offset: str):
+    entry = next((e for e in state["journal"] if e["offset"] == offset), None)
+    return entry or JSONResponse({"error": "expired"}, status_code=404)
+
+
 # ── Test helpers ──────────────────────────────────────────────────────────────
 
 @app.post("/_test/contacts/{hub_id}")
@@ -234,6 +305,20 @@ def revoke(hub_id: int):
     return {"ok": True}
 
 
+@app.post("/_test/uninstall/{hub_id}")
+def uninstall_in_hubspot(hub_id: int):
+    """The customer removes the app inside HubSpot: tokens die and, if subscribed, the journal records it."""
+    revoke(hub_id)
+    subscribed = any(s.get("eventTypeId") == "4-1916193" and s.get("portalId") in (hub_id, None)
+                     for s in state["subscriptions"])
+    if subscribed:
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        state["journal"].append({"offset": str(uuid.uuid4()), "publishedAt": now, "journalEvents": [{
+            "type": "app_lifecycle_event", "occurredAt": now, "action": "APP_UNINSTALL", "portalId": hub_id,
+            "eventTypeId": "4-1916193", "properties": {"hs_app_id": 1}}]})
+    return {"ok": True, "journal": subscribed}
+
+
 @app.post("/_test/reset")
 def test_reset():
     reset()
@@ -247,5 +332,7 @@ def dump():
                         "properties": sorted(p["properties"]), "tasks": p["tasks"]}
                     for h, p in state["portals"].items()},
         "installed": sorted(state["installed"]),
+        "subscriptions": state["subscriptions"],
+        "journal": state["journal"],
         "calls": state["calls"][-200:],
     }

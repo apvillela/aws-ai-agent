@@ -241,3 +241,27 @@ def test_xss_and_bad_input_on_public_endpoints(clean_db):
     h = {"x-api-key": "test-key"}
     assert client.post("/hubspot/disconnect", content=b"not json", headers=h).status_code == 400
     assert client.post("/leads", json={"contact_email": "a@b.com", "numemployees": 10**12}, headers=h).status_code == 400
+
+
+def test_uninstall_event_from_the_journal(portal, fake_server):
+    client, tenant = portal
+    subs = requests.get(f"{fake_server}/_test/state").json()["subscriptions"]
+    assert [(s["eventTypeId"], s["portalId"]) for s in subs] == [("4-1916193", HUB)]  # created by the install job
+    signed_webhook(client, [{"portalId": HUB, "objectId": 101, "subscriptionType": "contact.creation"}])
+    drain()
+    assert requests.post(f"{fake_server}/_test/uninstall/{HUB}").json()["journal"]
+    # The access token is still fresh, so the refresh fallback would not notice yet.
+    assert worker.read_lifecycle_journal() == 1
+    t = dbm.get_tenant(tenant["id"])
+    assert t["status"] == "uninstalled" and t["refresh_token_enc"] is None
+    assert dbm.conn().execute("SELECT count(*) AS n FROM leads").fetchone()["n"] == 0
+    offset = dbm.journal_offset()
+    assert offset and worker.read_lifecycle_journal() == 0 and dbm.journal_offset() == offset  # nothing re-applied
+
+
+def test_old_uninstall_event_does_not_remove_a_reinstalled_portal(portal, fake_server):
+    client, _ = portal
+    requests.post(f"{fake_server}/_test/uninstall/{HUB}")
+    reinstalled = install(client, fake_server)  # before the worker read the journal
+    assert worker.read_lifecycle_journal() == 0
+    assert dbm.get_tenant(reinstalled["id"])["status"] == "active"

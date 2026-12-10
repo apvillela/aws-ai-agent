@@ -149,6 +149,93 @@ def disconnect(tenant: dict) -> None:
     db.uninstall_tenant(tenant["id"])
 
 
+# ── App lifecycle: uninstall through the webhooks journal ─────────────────────
+#
+# HubSpot doesn't push an uninstall webhook. It writes an APP_LIFECYCLE_EVENT (type
+# 4-1916193) to the app's webhooks journal, read with an app-level client_credentials token.
+# The subscription is created per portal at install; the worker reads the journal on a
+# schedule. Token-refresh failure (invalid_grant) stays as the fallback signal.
+
+UNINSTALL_EVENT = "4-1916193"
+JOURNAL_SCOPES = ("developer.webhooks_journal.read developer.webhooks_journal.subscriptions.read "
+                  "developer.webhooks_journal.subscriptions.write")
+MAX_JOURNAL_FILES = 50
+_app_token: dict = {"value": None, "expires": 0.0}
+
+
+def app_token() -> str:
+    if _app_token["value"] and time.monotonic() < _app_token["expires"]:
+        return _app_token["value"]
+    response = requests.post(
+        f"{API_BASE}/oauth/{API_VERSION}/token",
+        data={"grant_type": "client_credentials", "client_id": client_id(), "client_secret": client_secret(),
+              "scope": JOURNAL_SCOPES},
+        timeout=TIMEOUT,
+    )
+    response.raise_for_status()
+    body = response.json()
+    _app_token.update(value=body["access_token"],
+                      expires=time.monotonic() + max(60, int(body.get("expires_in", 1800)) - 60))
+    return _app_token["value"]
+
+
+def _app_request(method: str, path: str, **kwargs) -> requests.Response:
+    for attempt in range(2):
+        response = requests.request(method, f"{API_BASE}{path}", timeout=TIMEOUT,
+                                    headers={"Authorization": f"Bearer {app_token()}"}, **kwargs)
+        if response.status_code == 401 and attempt == 0:
+            _app_token["value"] = None  # expired early: fetch a new one once
+            continue
+        return response
+    return response
+
+
+def ensure_uninstall_subscription(hub_id: int) -> bool:
+    """Subscribe this portal's uninstall event to the journal. True if it was created now."""
+    response = _app_request("GET", f"/webhooks-journal/subscriptions/{API_VERSION}")
+    response.raise_for_status()
+    for sub in response.json().get("results", []):
+        if (sub.get("subscriptionType") == "APP_LIFECYCLE_EVENT" and str(sub.get("eventTypeId")) == UNINSTALL_EVENT
+                and str(sub.get("portalId")) in (str(hub_id), "None")):
+            return False
+    response = _app_request("POST", f"/webhooks-journal/subscriptions/{API_VERSION}", json={
+        "subscriptionType": "APP_LIFECYCLE_EVENT", "eventTypeId": UNINSTALL_EVENT, "portalId": int(hub_id),
+        "properties": [],
+    })
+    response.raise_for_status()
+    return True
+
+
+def journal_files(offset: str | None):
+    """
+    Yield (events, offset) per journal file after `offset` (from the earliest one when
+    None), oldest first. Each response points to a short-lived file URL; the caller saves
+    the offset after handling each file, so a crash resumes where it stopped.
+    """
+    current = offset
+    for _ in range(MAX_JOURNAL_FILES):
+        path = (f"/webhooks-journal/journal/{API_VERSION}/offset/{current}/next" if current
+                else f"/webhooks-journal/journal/{API_VERSION}/earliest")
+        response = _app_request("GET", path)
+        if response.status_code in (204, 404):
+            return
+        response.raise_for_status()
+        pointer = response.json()
+        if not pointer.get("url"):
+            return
+        file = requests.get(pointer["url"], timeout=TIMEOUT)
+        file.raise_for_status()
+        body = file.json()
+        current = pointer.get("currentOffset") or body.get("offset")
+        if not current or current == offset:
+            return
+        yield body.get("journalEvents") or [], current
+
+
+def is_uninstall(event: dict) -> bool:
+    return str(event.get("eventTypeId")) == UNINSTALL_EVENT or "UNINSTALL" in str(event.get("action", "")).upper()
+
+
 # ── Setup on install ──────────────────────────────────────────────────────────
 
 def ensure_properties(tenant: dict) -> list[str]:

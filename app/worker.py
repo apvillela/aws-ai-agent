@@ -25,6 +25,9 @@ IDLE_WAIT = 5
 # answered 200 for them). Dedup keeps it from re-buying anything.
 POLL_ENABLED = os.environ.get("HUBSPOT_POLL_ENABLED", "true").lower() == "true"
 POLL_INTERVAL = int(os.environ.get("HUBSPOT_POLL_MINUTES", "15")) * 60
+JOURNAL_ENABLED = (os.environ.get("HUBSPOT_JOURNAL_ENABLED", "true").lower() == "true"
+                   and bool(os.environ.get("HUBSPOT_CLIENT_ID")))
+JOURNAL_INTERVAL = 60
 USE_LLM = os.environ.get("USE_LLM", "true").lower() == "true"
 
 
@@ -47,6 +50,10 @@ def install(job: dict) -> None:
     if tenant:
         created = hs.ensure_properties(tenant)
         print(f"Portal {tenant['hub_id']}: properties ready ({len(created)} created)")
+        try:
+            hs.ensure_uninstall_subscription(tenant["hub_id"])
+        except Exception as exc:  # optional: invalid_grant on refresh still detects the uninstall
+            print(f"WARN portal {tenant['hub_id']}: uninstall journal subscription failed: {exc}")
 
 
 # ── enrich: lead → agent → leads table ────────────────────────────────────────
@@ -191,6 +198,24 @@ def poll_hubspot() -> None:
             print(f"ERROR poll portal {tenant['hub_id']}: {type(exc).__name__}: {exc}")
 
 
+def read_lifecycle_journal() -> int:
+    """Apply uninstall events from HubSpot's webhooks journal. Returns how many portals it removed."""
+    removed = 0
+    for events, offset in hs.journal_files(db.journal_offset()):
+        for event in events:
+            if not hs.is_uninstall(event) or not event.get("portalId"):
+                continue
+            tenant = db.tenant_by_hub(event["portalId"])
+            occurred = datetime.fromisoformat(str(event.get("occurredAt") or "1970-01-01T00:00:00+00:00"))
+            # A replayed or late event must not remove a portal that reinstalled afterwards.
+            if tenant and tenant["status"] == "active" and occurred > tenant["installed_at"]:
+                print(f"Portal {tenant['hub_id']} uninstalled the app (journal): deleting its data")
+                db.uninstall_tenant(tenant["id"])
+                removed += 1
+        db.save_journal_offset(offset)
+    return removed
+
+
 # ── Loop ──────────────────────────────────────────────────────────────────────
 
 HANDLERS = {"install": install, "enrich": enrich, "hot_task": hot_task}
@@ -231,9 +256,11 @@ def main() -> None:
         "SELECT pg_try_advisory_lock(hashtext('sentinel-hubspot-poll')) AS ok"
     ).fetchone()["ok"]
     next_poll = time.monotonic()
+    next_journal = time.monotonic()
     next_purge = time.monotonic()
 
-    print(f"Worker started (hubspot poll: {'on' if is_scheduler else 'off'}, llm: {USE_LLM})")
+    print(f"Worker started (hubspot poll: {'on' if is_scheduler else 'off'}, "
+          f"uninstall journal: {'on' if is_scheduler and JOURNAL_ENABLED else 'off'}, llm: {USE_LLM})")
     while True:
         if is_scheduler and time.monotonic() >= next_poll:
             next_poll = time.monotonic() + POLL_INTERVAL
@@ -241,6 +268,13 @@ def main() -> None:
                 poll_hubspot()
             except Exception as exc:
                 print(f"ERROR hubspot poll: {type(exc).__name__}: {exc}")
+
+        if is_scheduler and JOURNAL_ENABLED and time.monotonic() >= next_journal:
+            next_journal = time.monotonic() + JOURNAL_INTERVAL
+            try:
+                read_lifecycle_journal()
+            except Exception as exc:
+                print(f"ERROR reading the uninstall journal: {type(exc).__name__}: {exc}")
 
         if time.monotonic() >= next_purge:
             next_purge = time.monotonic() + 3600

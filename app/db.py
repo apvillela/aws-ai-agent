@@ -332,6 +332,21 @@ def uninstall_tenant(tenant_id: int) -> dict:
     return counts
 
 
+# ── Webhooks journal position ─────────────────────────────────────────────────
+
+def journal_offset() -> str | None:
+    row = conn().execute("SELECT last_offset FROM journal_state WHERE id = 1").fetchone()
+    return row["last_offset"] if row else None
+
+
+def save_journal_offset(offset: str) -> None:
+    conn().execute(
+        "INSERT INTO journal_state (id, last_offset) VALUES (1, %s) "
+        "ON CONFLICT (id) DO UPDATE SET last_offset = EXCLUDED.last_offset, updated_at = now()",
+        (offset,),
+    )
+
+
 # ── Cache (public company data only) ──────────────────────────────────────────
 
 class DbCache:

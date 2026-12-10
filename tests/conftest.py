@@ -122,7 +122,7 @@ def database():
 @pytest.fixture
 def clean_db(database):
     import db
-    db.conn().execute("TRUNCATE leads, jobs, llm_usage, cache")
+    db.conn().execute("TRUNCATE leads, jobs, llm_usage, cache, journal_state")
     db.conn().execute("DELETE FROM profiles")
     db.conn().execute("DELETE FROM tenants WHERE id <> 1")
     db.conn().execute("UPDATE tenants SET daily_lead_quota = 200, monthly_lead_quota = 1000, "
