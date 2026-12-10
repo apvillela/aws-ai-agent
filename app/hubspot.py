@@ -97,14 +97,29 @@ def access_token(tenant: dict) -> str:
     """A valid access token for the tenant, refreshed when it is about to expire."""
     if not tenant.get("refresh_token_enc"):
         raise RuntimeError(f"tenant {tenant['id']} has no HubSpot tokens")
-    expires = tenant.get("token_expires_at")
-    if expires and expires > datetime.now(timezone.utc) + timedelta(seconds=30):
+    def fresh(t: dict) -> bool:
+        expires = t.get("token_expires_at")
+        return bool(expires and expires > datetime.now(timezone.utc) + timedelta(seconds=30))
+
+    if fresh(tenant):
         return db.decrypt(tenant["access_token_enc"])
-    tokens = _token_request({"grant_type": "refresh_token", "refresh_token": db.decrypt(tenant["refresh_token_enc"])})
-    db.save_tokens(tenant["id"], tokens["access_token"], tokens.get("refresh_token") or db.decrypt(tenant["refresh_token_enc"]),
-                   int(tokens.get("expires_in", 1800)))
-    tenant.update(db.get_tenant(tenant["id"]) or {})
-    return tokens["access_token"]
+    # The api and the worker can both find the token expired; one refreshes, the other
+    # waits on the lock and then reuses the new token.
+    db.conn().execute("SELECT pg_advisory_lock(hashtext('sentinel-refresh'), %s::int)", (tenant["id"],))
+    try:
+        tenant.update(db.get_tenant(tenant["id"]) or {})
+        if fresh(tenant):
+            return db.decrypt(tenant["access_token_enc"])
+        if not tenant.get("refresh_token_enc"):
+            raise Uninstalled("tenant has no refresh token")
+        refresh = db.decrypt(tenant["refresh_token_enc"])
+        tokens = _token_request({"grant_type": "refresh_token", "refresh_token": refresh})
+        db.save_tokens(tenant["id"], tokens["access_token"], tokens.get("refresh_token") or refresh,
+                       int(tokens.get("expires_in", 1800)))
+        tenant.update(db.get_tenant(tenant["id"]) or {})
+        return tokens["access_token"]
+    finally:
+        db.conn().execute("SELECT pg_advisory_unlock(hashtext('sentinel-refresh'), %s::int)", (tenant["id"],))
 
 
 def _request(tenant: dict, method: str, path: str, **kwargs) -> requests.Response:

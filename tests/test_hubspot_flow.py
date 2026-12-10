@@ -162,6 +162,16 @@ def test_uninstall_in_hubspot_deletes_the_portal_data(portal, fake_server):
     assert install(client, fake_server)["status"] == "active"
 
 
+def test_job_in_flight_cannot_resurrect_an_uninstalled_tenant(portal):
+    _client, tenant = portal
+    dbm.uninstall_tenant(tenant["id"])
+    dbm.upsert_lead({"lead_id": "hs-4242-9", "tenant_id": tenant["id"], "hubspot_contact_id": "9",
+                     "score": 90, "tier": "HOT", "status": "enriched"})
+    assert dbm.conn().execute("SELECT count(*) AS n FROM leads").fetchone()["n"] == 0
+    assert dbm.conn().execute("SELECT count(*) AS n FROM jobs WHERE tenant_id = %s",
+                              (tenant["id"],)).fetchone()["n"] == 0
+
+
 def test_disconnect_from_our_side(portal, fake_server):
     client, tenant = portal
     assert client.post("/hubspot/disconnect", json={"hub_id": HUB}).status_code == 403

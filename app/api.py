@@ -218,6 +218,11 @@ def _handle_portal(hub_id: str, created: list[str], forgotten: list[str]) -> dic
         out["forgotten"] = db.conn().execute(
             "DELETE FROM leads WHERE tenant_id = %s AND hubspot_contact_id = ANY(%s)", (tenant["id"], forgotten)
         ).rowcount
+        # A job still waiting for this contact would otherwise score it again.
+        db.conn().execute(
+            "DELETE FROM jobs WHERE tenant_id = %s AND status = 'pending' AND payload->>'hubspot_contact_id' = ANY(%s)",
+            (tenant["id"], forgotten),
+        )
     if created:
         try:
             leads = [lead for lead in (hs.to_lead(c, tenant) for c in hs.get_contacts(tenant, created)) if lead]

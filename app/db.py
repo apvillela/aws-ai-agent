@@ -8,6 +8,7 @@ can pull from it without ever handing the same job to two of them.
 
 import json
 import os
+import threading
 from typing import Any
 
 import psycopg
@@ -21,16 +22,21 @@ VISIBILITY_TIMEOUT = int(os.environ.get("VISIBILITY_TIMEOUT", "300"))  # seconds
 OVERAGE_TOLERANCE = 0.20  # the plan's monthly quota may be exceeded by 20%, with a warning
 GLOBAL_LLM_BUDGET_USD = float(os.environ.get("LLM_DAILY_BUDGET_USD", "2.00"))  # all tenants
 
-_conn: psycopg.Connection | None = None
+_local = threading.local()
 
 
 def conn() -> psycopg.Connection:
-    """One autocommit connection per process, reopened if the server dropped it."""
-    global _conn
-    if _conn is None or _conn.closed:
-        _conn = psycopg.connect(DATABASE_URL, autocommit=True, row_factory=dict_row)
-        register_vector(_conn)
-    return _conn
+    """
+    One autocommit connection per thread, reopened if the server dropped it. Per thread,
+    not per process: FastAPI runs handlers in a threadpool, and a shared connection would
+    let one request's statements land inside another's transaction or advisory lock.
+    """
+    c = getattr(_local, "conn", None)
+    if c is None or c.closed:
+        c = psycopg.connect(DATABASE_URL, autocommit=True, row_factory=dict_row)
+        register_vector(c)
+        _local.conn = c
+    return c
 
 
 # ── Token encryption ──────────────────────────────────────────────────────────
@@ -205,10 +211,14 @@ def upsert_lead(lead: dict[str, Any]) -> None:
     """
     cols = [c for c in LEAD_COLUMNS if c in lead]
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols if c != "lead_id")
+    # Writes nothing if the tenant uninstalled while this lead was being scored, so a job
+    # in flight can't resurrect data that uninstall_tenant just deleted.
     conn().execute(
-        f"INSERT INTO leads ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) "
+        f"INSERT INTO leads ({', '.join(cols)}) SELECT {', '.join(['%s'] * len(cols))} "
+        f"WHERE EXISTS (SELECT 1 FROM tenants WHERE id = %s AND status = 'active') "
         f"ON CONFLICT (lead_id) DO UPDATE SET {updates}",
-        [Jsonb(lead[c]) if c in JSON_COLUMNS and lead[c] is not None else lead[c] for c in cols],
+        [Jsonb(lead[c]) if c in JSON_COLUMNS and lead[c] is not None else lead[c] for c in cols]
+        + [lead.get("tenant_id", 1)],
     )
 
 

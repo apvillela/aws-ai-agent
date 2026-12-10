@@ -113,8 +113,8 @@ def database():
         c.execute(open(os.path.join(ROOT, "app", "schema.sql")).read())
     yield
     import db
-    if db._conn is not None:
-        db._conn.close()
+    if getattr(db._local, "conn", None) is not None:
+        db._local.conn.close()
     with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
         admin.execute(f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)")
 
