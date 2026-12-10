@@ -103,6 +103,18 @@ def test_webhook_to_crm_with_hot_task(portal, fake_server):
     assert len(fake_portal(fake_server)["tasks"]) == 1
 
 
+def test_finished_jobs_and_leads_keep_no_contact_pii(portal):
+    client, _ = portal
+    signed_webhook(client, [{"portalId": HUB, "objectId": 102, "subscriptionType": "contact.creation"}])
+    drain()
+    payloads = dbm.conn().execute("SELECT payload::text AS p FROM jobs WHERE status = 'done'").fetchall()
+    assert payloads and not any("joao.silva@" in r["p"] or "João" in r["p"] for r in payloads)
+    row = dbm.conn().execute("SELECT contact_email, email_domain FROM leads").fetchone()
+    assert row["contact_email"] is None and row["email_domain"] == "gmail.com"
+    dbm.conn().execute("UPDATE jobs SET created_at = now() - interval '41 days'")
+    assert dbm.purge_old_jobs() == len(payloads)
+
+
 def test_poller_picks_up_missed_contacts_only_once(portal, fake_server):
     client, tenant = portal
     signed_webhook(client, [{"portalId": HUB, "objectId": 101, "subscriptionType": "contact.creation"}])

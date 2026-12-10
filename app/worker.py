@@ -68,7 +68,6 @@ def enrich(job: dict) -> None:
         "company_name":        empresa.get("nome_fantasia") or empresa.get("razao_social") or body.get("company_name"),
         "sector":              empresa.get("cnae_descricao") or body.get("industry"),
         "company_size":        body.get("numemployees"),
-        "contact_email":       body.get("contact_email"),
         "email_domain":        result["email_domain"],
         "source":              body.get("source"),
         "hubspot_contact_id":  body.get("hubspot_contact_id"),
@@ -208,6 +207,7 @@ def main() -> None:
         "SELECT pg_try_advisory_lock(hashtext('sentinel-hubspot-poll')) AS ok"
     ).fetchone()["ok"]
     next_poll = time.monotonic()
+    next_purge = time.monotonic()
 
     print(f"Worker started (hubspot poll: {'on' if is_scheduler else 'off'}, llm: {USE_LLM})")
     while True:
@@ -217,6 +217,12 @@ def main() -> None:
                 poll_hubspot()
             except Exception as exc:
                 print(f"ERROR hubspot poll: {type(exc).__name__}: {exc}")
+
+        if time.monotonic() >= next_purge:
+            next_purge = time.monotonic() + 3600
+            purged = db.purge_old_jobs()
+            if purged:
+                print(f"Purged {purged} finished job(s) older than {db.DONE_RETENTION_DAYS} days")
 
         if not drain():
             for _ in listener.notifies(timeout=IDLE_WAIT, stop_after=1):

@@ -152,8 +152,24 @@ def claim(topic: str, limit: int = 1) -> list[dict]:
     ).fetchall()
 
 
+# Personal data a finished job no longer needs. Done rows are kept for the quota count, so
+# they must not keep the contact's e-mail or name (LGPD data minimisation).
+PII_KEYS = ["contact_email", "contact_name"]
+DONE_RETENTION_DAYS = 40  # the quotas look back at most one calendar month
+
+
 def ack(job_ids: list[int]) -> None:
-    conn().execute("UPDATE jobs SET status = 'done' WHERE id = ANY(%s)", (job_ids,))
+    conn().execute(
+        "UPDATE jobs SET status = 'done', payload = payload - %s::text[] WHERE id = ANY(%s)",
+        (PII_KEYS, job_ids),
+    )
+
+
+def purge_old_jobs() -> int:
+    return conn().execute(
+        "DELETE FROM jobs WHERE status = 'done' AND created_at < now() - make_interval(days => %s)",
+        (DONE_RETENTION_DAYS,),
+    ).rowcount
 
 
 def fail(job: dict, error: str) -> None:
