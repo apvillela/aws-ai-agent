@@ -13,9 +13,11 @@ LGPD: the partner list (QSA) is read only to answer "is this lead a partner?" an
 cached; Receita e-mail addresses are reduced to their domains before caching.
 """
 
+import ipaddress
 import json
 import os
 import re
+import socket
 import threading
 import time
 import unicodedata
@@ -504,11 +506,42 @@ def extract_cnpjs(text: str) -> list[tuple[str, str, bool]]:
     return list(found.values())
 
 
+# ── Fetching untrusted sites (SSRF guard) ─────────────────────────────────────
+# The domain comes from whoever filled in a form, so it may resolve to a private address
+# or redirect there. Every hop is checked before it is requested.
+
+MAX_REDIRECTS = 5
+
+
+def _public_host(url: str) -> bool:
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except (socket.gaierror, UnicodeError):
+        return False
+    return all(ipaddress.ip_address(info[4][0]).is_global for info in infos)
+
+
+def _get_site(url: str, **kwargs) -> requests.Response | None:
+    for _ in range(MAX_REDIRECTS + 1):
+        if not _public_host(url):
+            return None
+        r = _get(url, allow_redirects=False, **kwargs)
+        if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+            r.close()
+            url = urljoin(url, r.headers["location"])
+            continue
+        return r
+    return None
+
+
 def _robots(base: str):
     rp = robotparser.RobotFileParser()
     try:
-        r = _get(urljoin(base, "/robots.txt"), timeout=6)
-        rp.parse(r.text.splitlines() if r.status_code == 200 else [])
+        r = _get_site(urljoin(base, "/robots.txt"), timeout=6)
+        rp.parse(r.text.splitlines() if r is not None and r.status_code == 200 else [])
     except requests.RequestException:
         rp.parse([])
     return rp
@@ -517,8 +550,8 @@ def _robots(base: str):
 def _fetch_page(url: str) -> tuple[str, str] | None:
     """(final_url, html) or None."""
     try:
-        r = _get(url, stream=True, allow_redirects=True)
-        if r.status_code != 200 or "html" not in r.headers.get("content-type", "html"):
+        r = _get_site(url, stream=True)
+        if r is None or r.status_code != 200 or "html" not in r.headers.get("content-type", "html"):
             return None
         body = r.raw.read(MAX_PAGE_BYTES, decode_content=True)
         r.close()

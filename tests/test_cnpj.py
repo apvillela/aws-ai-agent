@@ -49,6 +49,7 @@ def web(monkeypatch):
 
     monkeypatch.setattr(cnpj, "OFFLINE", False)
     monkeypatch.setattr(cnpj, "_get", fake_get)
+    monkeypatch.setattr(cnpj, "_public_host", lambda url: "internal" not in url)
     return types.SimpleNamespace(routes=routes, calls=calls)
 
 
@@ -149,3 +150,13 @@ def test_offline_mode_uses_only_cache(file_cache, monkeypatch):
     r = cnpj.find("contato@metalfix-teste.com.br", cache=file_cache)
     assert r["confianca"] == "alta" and r["empresa"]["nome_fantasia"] == "METALFIX"
     assert cnpj.find("contato@nao-esta-no-cache.com.br", cache=file_cache)["cnpj"] is None
+
+
+def test_ssrf_private_targets_and_redirects_are_not_fetched(web, monkeypatch):
+    web.routes["https://acme.com.br/"] = FakeResp(302, {})
+    web.routes["https://acme.com.br/"].headers["location"] = "http://internal.local/admin"
+    assert cnpj._fetch_page("https://acme.com.br/") is None
+    assert not any("internal" in c for c in web.calls)
+    monkeypatch.undo()  # real resolver: loopback and link-local are refused
+    assert not cnpj._public_host("http://127.0.0.1/") and not cnpj._public_host("http://169.254.169.254/")
+    assert not cnpj._public_host("file:///etc/passwd")

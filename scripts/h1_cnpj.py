@@ -26,8 +26,8 @@ FIELDS = ["dominio", "empresa", "porte_estimado", "cnpj", "confianca", "fonte", 
           "nome_fantasia", "situacao", "prova", "observacao", "candidatos", "segundos"]
 
 
-def run(path: str, out: str) -> None:
-    cache = cnpj.FileCache(CACHE)
+def run(path: str, out: str, cache_path: str = CACHE) -> None:
+    cache = cnpj.FileCache(cache_path)
     rows = list(csv.DictReader(open(path, encoding="utf-8")))
     done = {}
     if os.path.exists(out):  # resumable: a rerun skips domains already answered
@@ -93,8 +93,9 @@ if __name__ == "__main__":
     ap.add_argument("csv", nargs="?")
     ap.add_argument("--out", default="data/h1/resultado.csv")
     ap.add_argument("--avaliar")
+    ap.add_argument("--cache", default=CACHE)
     args = ap.parse_args()
     if args.avaliar:
         evaluate(args.avaliar)
     else:
-        run(args.csv, args.out)
+        run(args.csv, args.out, args.cache)
