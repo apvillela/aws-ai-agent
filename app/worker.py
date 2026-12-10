@@ -1,5 +1,6 @@
 """
-Queue consumer: enrichment, CRM write-back, and the scheduled HubSpot reconciliation.
+Queue consumer: install setup, enrichment, CRM write-back, HOT-lead tasks, and the
+scheduled HubSpot reconciliation.
 
 Event-driven without a broker. Inserting a job fires pg_notify, which wakes this loop
 through LISTEN; the IDLE_WAIT timeout only exists to pick up jobs whose retry backoff
@@ -8,100 +9,179 @@ has expired, since nothing notifies on those.
 
 import os
 import time
+from collections import defaultdict
 from datetime import datetime, timezone
 
 import psycopg
 
+import cnpj
 import db
 import hubspot as hs
+import scoring
 from agent import enrich_lead
 
 IDLE_WAIT = 5
 POLL_ENABLED = os.environ.get("HUBSPOT_POLL_ENABLED", "false").lower() == "true"
 POLL_INTERVAL = int(os.environ.get("HUBSPOT_POLL_MINUTES", "15")) * 60
+USE_LLM = os.environ.get("USE_LLM", "true").lower() == "true"
 
-SUMMARY_MAX = 65536  # HubSpot's limit for a multi-line text property
+
+def _tenant(tenant_id: int) -> dict | None:
+    tenant = db.get_tenant(tenant_id)
+    return tenant if tenant and tenant["status"] == "active" else None
+
+
+def tenant_icp(tenant: dict) -> tuple[dict, list[dict]]:
+    """The tenant's ICP and its RAG documents; the demo tenant uses the example ICP."""
+    icp = tenant.get("icp") or scoring.DEFAULT_ICP
+    docs = [d for d in db.icp_docs(tenant["id"]) if d["categoria"] in ("positivo", "red_flag")]
+    return icp, docs or icp.get("perfis", [])
+
+
+# ── install: create the contact properties in the new portal ──────────────────
+
+def install(job: dict) -> None:
+    tenant = _tenant(job["tenant_id"])
+    if tenant:
+        created = hs.ensure_properties(tenant)
+        print(f"Portal {tenant['hub_id']}: properties ready ({len(created)} created)")
 
 
 # ── enrich: lead → agent → leads table ────────────────────────────────────────
 
 def enrich(job: dict) -> None:
     body = job["payload"]
-    print(f"Processing lead {body['lead_id']}: {body.get('company_name', 'unknown')}")
+    tenant = _tenant(job["tenant_id"])
+    if not tenant:
+        print(f"Dropping lead {body['lead_id']}: tenant {job['tenant_id']} is not active")
+        return
+    icp, docs = tenant_icp(tenant)
+    result = enrich_lead(body, icp, docs, tenant_id=tenant["id"], cache=db.DbCache(),
+                         budget=db.DbBudget(tenant), use_llm=USE_LLM, hot_threshold=tenant["hot_threshold"])
+    empresa = result["empresa"] or {}
 
-    enrichment = enrich_lead(body, verbose=False)
-
-    # Writing the row also enqueues the crm_sync job, in the same transaction (see the
-    # leads_crm_sync trigger). Manual leads carry no hubspot_contact_id and never sync.
+    # Writing the row also enqueues crm_sync (and hot_task for HOT leads) in the same
+    # transaction: see the leads_crm_sync trigger. Demo leads have no contact id and stop here.
     db.upsert_lead({
         "lead_id":             body["lead_id"],
-        "company_name":        body.get("company_name"),
-        "sector":              body.get("sector"),
-        "company_size":        body.get("company_size"),
-        "budget_signal":       body.get("budget_signal"),
+        "tenant_id":           tenant["id"],
+        "company_name":        empresa.get("nome_fantasia") or empresa.get("razao_social") or body.get("company_name"),
+        "sector":              empresa.get("cnae_descricao") or body.get("industry"),
+        "company_size":        body.get("numemployees"),
         "contact_email":       body.get("contact_email"),
+        "email_domain":        result["email_domain"],
         "source":              body.get("source"),
         "hubspot_contact_id":  body.get("hubspot_contact_id"),
+        "owner_id":            body.get("owner_id"),
         "received_at":         body.get("received_at"),
-        "score":               enrichment.get("score", 0),
-        "tier":                enrichment.get("tier", "COLD"),
-        "summary":             enrichment.get("summary", ""),
-        "rag_similarity":      enrichment.get("rag_similarity", 0),
-        "rag_context_snippet": enrichment.get("rag_context_snippet", ""),
+        "score":               result["score"],
+        "tier":                result["tier"],
+        "summary":             result["summary"],
+        "rag_similarity":      result["rag_similarity"],
+        "rag_context_snippet": result["rag_context_snippet"],
+        "cnpj":                result["cnpj"],
+        "cnpj_fonte":          result["cnpj_fonte"],
+        "cnpj_prova":          result["cnpj_prova"],
+        "empresa":             result["empresa"],
+        "fatores":             result["fatores"],
+        "llm_used":            result["llm_used"],
         "processed_at":        datetime.now(timezone.utc),
         "status":              "enriched",
     })
-    print(f"Saved lead {body['lead_id']}: tier={enrichment.get('tier')}, score={enrichment.get('score')}")
+    print(f"Saved lead {body['lead_id']}: tier={result['tier']} score={result['score']} "
+          f"cnpj={'yes' if result['cnpj'] else 'no'} llm={result['llm_used']}")
 
 
 # ── crm_sync: scored lead → HubSpot sentinel_* properties ─────────────────────
 
+def _epoch_ms(value: str | None) -> str | None:
+    if not value:
+        return None
+    return str(int(datetime.fromisoformat(value).timestamp() * 1000))
+
+
 def crm_sync(jobs: list[dict]) -> None:
-    updates = {}
+    by_tenant: dict[int, dict[str, dict]] = defaultdict(dict)
     for job in jobs:
         p = job["payload"]
         properties = {
             "sentinel_score": str(p["score"]) if p.get("score") is not None else None,
             "sentinel_tier": p.get("tier"),
-            "sentinel_summary": (p.get("summary") or "")[:SUMMARY_MAX],
-            "sentinel_scored_at": p.get("processed_at"),
+            "sentinel_motivo": (p.get("summary") or "")[:hs.SUMMARY_MAX],
+            "sentinel_cnpj": cnpj.fmt(p["cnpj"]) if p.get("cnpj") else None,
+            "sentinel_cnpj_fonte": p.get("cnpj_prova") or None,
+            "sentinel_scored_at": _epoch_ms(p.get("processed_at")),
         }
         # Later jobs win: a batch can hold several revisions of one contact.
-        updates[p["hubspot_contact_id"]] = {
-            "id": p["hubspot_contact_id"],
-            "properties": {k: v for k, v in properties.items() if v is not None},
+        by_tenant[job["tenant_id"]][p["hubspot_contact_id"]] = {
+            "id": p["hubspot_contact_id"], "properties": {k: v for k, v in properties.items() if v is not None},
         }
+    for tenant_id, updates in by_tenant.items():
+        tenant = _tenant(tenant_id)
+        if tenant:
+            hs.update_contacts(tenant, list(updates.values()))
+            print(f"Synced {len(updates)} contact(s) back to portal {tenant['hub_id']}")
 
-    hs.update_contacts(list(updates.values()))
-    print(f"Synced {len(updates)} contact(s) back to HubSpot")
+
+# ── hot_task: a task in the owner's queue (at most one per contact) ───────────
+
+def hot_task(job: dict) -> None:
+    p = job["payload"]
+    tenant = _tenant(job["tenant_id"])
+    if not tenant or not tenant["create_hot_tasks"]:
+        return
+    company = (p.get("company_name") or "empresa do lead").title()
+    task_id = hs.create_task(
+        tenant, p["hubspot_contact_id"], p.get("owner_id"),
+        subject=f"Lead HOT ({float(p['score']):.0f}): {company}. Ligar hoje",
+        body=f"{p.get('summary') or ''}\n\nCriado pelo Sentinel.",
+    )
+    print(f"Task {task_id} created for contact {p['hubspot_contact_id']} on portal {tenant['hub_id']}")
 
 
 # ── Scheduled reconciliation ──────────────────────────────────────────────────
 
 def poll_hubspot() -> None:
     """
-    Covers what the webhook leaves open: contacts that predate the integration,
-    deliveries HubSpot gave up retrying, and portals where webhooks are unavailable.
+    Covers what the webhook leaves open: contacts that predate the install, deliveries
+    HubSpot gave up retrying, leads deferred by the quota. Dedup keys make it safe: a
+    contact whose job is pending, done or dead is never enqueued again.
     """
-    contacts = hs.search_unscored()
-    leads = [lead for lead in map(hs.to_lead, contacts) if lead]
-    queued = hs.publish(leads)
-    print(f"Poll: {len(contacts)} unscored contact(s), {queued} queued, {len(contacts) - len(leads)} unmappable")
+    for tenant in db.active_hubspot_tenants():
+        try:
+            contacts = hs.search_unscored(tenant)
+        except hs.Uninstalled:
+            print(f"Portal {tenant['hub_id']} revoked the app: deleting its data")
+            db.uninstall_tenant(tenant["id"])
+            continue
+        leads = [lead for lead in (hs.to_lead(c, tenant) for c in contacts) if lead]
+        result = hs.publish(tenant, leads)
+        print(f"Poll portal {tenant['hub_id']}: {len(contacts)} unscored, {result}")
 
 
 # ── Loop ──────────────────────────────────────────────────────────────────────
 
+HANDLERS = {"install": install, "enrich": enrich, "hot_task": hot_task}
+
+
+def _run(job: dict, handler) -> None:
+    try:
+        handler(job)
+        db.ack([job["id"]])
+    except hs.Uninstalled:
+        print(f"Tenant {job['tenant_id']} revoked the app: deleting its data")
+        db.uninstall_tenant(job["tenant_id"])
+    except Exception as exc:
+        print(f"ERROR {handler.__name__} job {job['id']} (attempt {job['attempts']}): {type(exc).__name__}: {exc}")
+        db.fail(job, f"{type(exc).__name__}: {exc}")
+
+
 def drain() -> bool:
     worked = False
-
-    for job in db.claim("enrich", limit=1):
-        worked = True
-        try:
-            enrich(job)
-            db.ack([job["id"]])
-        except Exception as exc:
-            print(f"ERROR enrich job {job['id']} (attempt {job['attempts']}): {type(exc).__name__}: {exc}")
-            db.fail(job, str(exc))
+    for topic, handler in HANDLERS.items():
+        for job in db.claim(topic, limit=1):
+            worked = True
+            _run(job, handler)
 
     batch = db.claim("crm_sync", limit=10)
     if batch:
@@ -109,11 +189,13 @@ def drain() -> bool:
         try:
             crm_sync(batch)
             db.ack([j["id"] for j in batch])
+        except hs.Uninstalled:
+            for tenant_id in {j["tenant_id"] for j in batch}:
+                db.uninstall_tenant(tenant_id)
         except Exception as exc:
             print(f"ERROR crm_sync batch of {len(batch)}: {type(exc).__name__}: {exc}")
             for job in batch:
-                db.fail(job, str(exc))
-
+                db.fail(job, f"{type(exc).__name__}: {exc}")
     return worked
 
 
@@ -127,7 +209,7 @@ def main() -> None:
     ).fetchone()["ok"]
     next_poll = time.monotonic()
 
-    print(f"Worker started (hubspot poll: {'on' if is_scheduler else 'off'})")
+    print(f"Worker started (hubspot poll: {'on' if is_scheduler else 'off'}, llm: {USE_LLM})")
     while True:
         if is_scheduler and time.monotonic() >= next_poll:
             next_poll = time.monotonic() + POLL_INTERVAL
