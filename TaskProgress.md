@@ -303,9 +303,18 @@ Roteiro: `~/ALLPROJECTS/_analises/sentinel.md`. Trabalho autônomo da noite de 2
 - [x] OAuth com state assinado, `/oauth/2026-09/token`, refresh, tokens Fernet; desinstalação por `invalid_grant` e `DELETE external-install`; dados do portal apagados
 - [x] `tenants` + `tenant_id` em leads/jobs/profiles/llm_usage, ICP e cotas por cliente
 - [x] `scripts/fake_hubspot.py` + `docker-compose.fake.yml`; ponta a ponta com stack real e domínios reais: instalação → 6 propriedades → webhook → score → write-back → 3 tarefas HOT → poller pegou contato sem webhook
-- [x] 48 testes offline (`tests/`), rodando no CI
+- [x] 55 testes offline (`tests/`), rodando no CI
 - [ ] BLOQUEIO: conta de desenvolvedor HubSpot → `hs project upload`, portal de teste, instalação real (`docs/hubspot-app.md`)
 - [ ] Journal de webhooks para desinstalação (opcional; hoje `invalid_grant` em ≤15 min)
+
+### Revisão cética (agente Sonnet) → corrigido ✅
+- [x] crm_sync e poller isolados por tenant (um portal revogado não apaga nem trava os outros); lote com contato ruim cai para envio um a um
+- [x] DNS fixado no IP verificado (anti DNS rebinding), NAT64 bloqueado, prazo de 15 s por página, robots.txt com teto, falha de site não vai para cache
+- [x] XSS no callback OAuth, `compare_digest` com bytes, entradas inválidas → 400, Retry-After limitado a 10 s
+- [x] CNPJ digitado no formulário só vale com registro.br ou site; empate entre empresas fortes de marcas diferentes = ambíguo (mesmo grupo segue); H1 offline reproduz 66/100 idêntico
+- [x] Desinstalar não zera cota, dedup nem orçamento de LLM (jobs ficam sem payload); privacidade apaga/limpa jobs do contato; CPF removido da razão social de MEI e nome do MEI não vai para a IA; URLs/trechos de site não vão para a IA
+- [x] Disjuntor do LLM pelo código HTTP; job que derruba o worker vira `dead` após 3 tentativas; poller ligado por padrão (pontua os adiados pela cota); Postgres só em 127.0.0.1
+- [x] Ponta a ponta refeito com imagens novas: 1 chamada Gemini (402) e pausa; jobs concluídos sem e-mail
 
 ### 7. Rascunhos ✅ (`docs/lancamento/`, nada enviado)
 - [x] Oferta 1 página, 20 convites (5 agências, 15 gestores) + follow-ups, roteiro do vídeo de 2 min, termos, privacidade, DPA (rascunhos para advogado)
