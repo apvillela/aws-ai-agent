@@ -75,7 +75,10 @@ def send(leads: list[dict]) -> list[str]:
     return ids
 
 
-def wait(ids: list[str], timeout: int = 900) -> dict:
+LOGS_HINT = "make demo-logs"
+
+
+def wait(tenant: dict, ids: list[str], timeout: int = 900) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         state = requests.get(f"{FAKE}/_test/state", timeout=10).json()["portals"][str(HUB)]
@@ -84,8 +87,17 @@ def wait(ids: list[str], timeout: int = 900) -> dict:
         if done == len(ids):
             print()
             return state
+        jobs = db.conn().execute(
+            "SELECT count(*) FILTER (WHERE status = 'dead') AS dead, "
+            "count(*) FILTER (WHERE topic = 'enrich') AS queued, "
+            "count(*) FILTER (WHERE status = 'pending') AS waiting "
+            "FROM jobs WHERE tenant_id = %s", (tenant["id"],)).fetchone()
+        if jobs["dead"]:
+            raise SystemExit(f"\n{jobs['dead']} job(s) falharam de vez; veja `{LOGS_HINT}`")
+        if jobs["queued"] < len(ids) and not jobs["waiting"] and done >= jobs["queued"]:
+            raise SystemExit(f"\nsó {jobs['queued']} de {len(ids)} leads entraram na fila (cota?); veja `{LOGS_HINT}`")
         time.sleep(3)
-    raise SystemExit(f"\nonly part of the leads were scored after {timeout}s; see `docker compose logs worker`")
+    raise SystemExit(f"\nnem todos os leads foram pontuados em {timeout}s; veja `{LOGS_HINT}`")
 
 
 # ── Report ────────────────────────────────────────────────────────────────────
@@ -178,8 +190,8 @@ def _proof_html(row: dict) -> str:
             continue
         seen.add(label)
         url = e.get("url") or ""
-        links.append(f'<a href="{html.escape(url)}" rel="noopener">{html.escape(label)}</a>'
-                     if url.startswith("http") else html.escape(label))
+        links.append(f'<a href="{html.escape(url)}" rel="noopener noreferrer">{html.escape(label)}</a>'
+                     if urlparse(url).scheme in ("http", "https") else html.escape(label))
     return f'<p class="proof">Prova do CNPJ: {", ".join(links) or html.escape(row["cnpj_fonte"] or "")}.</p>'
 
 
@@ -217,14 +229,16 @@ def render(tenant: dict, state: dict, elapsed: float, out: str) -> None:
         "WHERE tenant_id = %s ORDER BY score DESC, email_domain", (tenant["id"],)).fetchall()
     n = len(rows)
     count = {t: sum(r["tier"] == t for r in rows) for t in ("HOT", "WARM", "COLD")}
-    proven = sum(bool(r["cnpj"]) for r in rows)
+    # Only CNPJs found from the domain count as "found by Sentinel"; a typed one was given.
+    proven = sum(bool(r["cnpj"]) and r["cnpj_fonte"] != "campo_formulario" for r in rows)
     personal = sum(cnpj.is_personal(r["email_domain"] or "") for r in rows)
     tasks = len(state.get("tasks", []))
     hot = count["HOT"]
     title = (f"Ligue hoje para {hot} destes {n} leads." if hot else f"Nenhum destes {n} leads pede ligação hoje.")
-    lede = (f"O Sentinel confirmou o CNPJ de {proven} empresas pelo domínio do e-mail, com prova, e leu os dados "
-            f"públicos da Receita. Cada ficha diz por que o lead está nesta posição. {tasks} tarefas já estão na "
-            f"fila dos vendedores no HubSpot.")
+    task_note = (f"{tasks} tarefas já estão na fila dos vendedores no HubSpot." if tasks >= hot
+                 else f"{tasks} de {hot} tarefas já foram criadas no HubSpot; as demais estão a caminho.")
+    lede = (f"O Sentinel achou o CNPJ de {proven} empresas pelo domínio do e-mail, com prova, e leu os dados "
+            f"públicos da Receita. Cada ficha diz por que o lead está nesta posição. {task_note}")
     tally = [("hot", "Quentes", count["HOT"]), ("warm", "Mornos", count["WARM"]), ("cold", "Frios", count["COLD"]),
              ("", "CNPJ com prova", f"{proven}/{n}"), ("", "E-mail pessoal", personal), ("", "Tarefas criadas", tasks)]
     tally_html = "".join(f'<div class="{c}"><dt>{label}</dt><dd>{value}</dd></div>' for c, label, value in tally)
@@ -265,7 +279,7 @@ def main() -> None:
     started = time.time()
     print(f"Enviando {len(leads)} leads pelo webhook assinado...")
     ids = send(leads)
-    state = wait(ids)
+    state = wait(tenant, ids)
     hot = db.conn().execute("SELECT count(*) AS n FROM leads WHERE tenant_id = %s AND tier = 'HOT'",
                             (tenant["id"],)).fetchone()["n"]
     for _ in range(20):  # tasks are created right after the write-back

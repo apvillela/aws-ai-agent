@@ -18,7 +18,7 @@ def test_fit_company_is_hot_with_reason_and_proof():
     assert r["tier"] == "HOT" and r["score"] >= 70
     m = r["motivo"]
     assert m.startswith("Lead quente (") and m.endswith("Ligue hoje.")
-    assert "Plastisul é uma empresa de médio ou grande porte, ativa há" in m
+    assert "Plastisul é uma empresa de porte Demais na Receita (não é ME nem EPP), ativa há" in m
     assert "capital social de R$ 5,0 mi" in m and "(CNAE 2229-3/99)" in m and "perfil de cliente ideal" in m
     assert "CNPJ 23.456.789/0001-" in m and "registro.br" in m and "sócio da empresa" in m
 
@@ -64,3 +64,17 @@ def test_closed_cnpj_on_a_live_domain_asks_to_confirm():
     r = scoring.score(empresa, {"email_domain": "baixada-teste.com.br", "personal": False, "cnpj": found}, ICP, [])
     assert r["tier"] == "COLD" and r["score"] <= 30
     assert "domínio segue ativo" in r["motivo"] and r["motivo"].endswith("Confirme o CNPJ antes de descartar.")
+
+
+def test_excluded_activity_is_explained_even_without_icp_documents():
+    empresa = COMPANIES["lanches-teste.com.br"]
+    found = {"cnpj": empresa["cnpj"], "fonte": "registro_br"}
+    r = scoring.score(empresa, {"email_domain": "lanches-teste.com.br", "personal": False, "cnpj": found}, ICP, [])
+    assert r["tier"] == "COLD" and "está fora do seu perfil (alimentação" in r["motivo"]
+
+
+def test_inapta_is_not_told_to_discard():
+    empresa = {**COMPANIES["metalfix-teste.com.br"], "situacao": "INAPTA", "data_situacao": "2024-02-01"}
+    r = scoring.score(empresa, {"email_domain": "x.com.br", "personal": False,
+                                "cnpj": {"cnpj": empresa["cnpj"], "fonte": "campo_formulario"}}, ICP, [])
+    assert "precisa regularizar" in r["motivo"] and not r["motivo"].endswith("Descarte.")

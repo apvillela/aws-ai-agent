@@ -199,22 +199,49 @@ def poll_hubspot() -> None:
             print(f"ERROR poll portal {tenant['hub_id']}: {type(exc).__name__}: {exc}")
 
 
+def _occurred_at(value) -> datetime | None:
+    """HubSpot sends ISO-8601 (with Z) in the journal; accept epoch milliseconds and naive times too."""
+    try:
+        if isinstance(value, (int, float)) or str(value).isdigit():
+            return datetime.fromtimestamp(int(value) / 1000, tz=timezone.utc)
+        parsed = datetime.fromisoformat(str(value))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def read_lifecycle_journal() -> int:
     """Apply uninstall events from HubSpot's webhooks journal. Returns how many portals it removed."""
     removed = 0
     for events, offset in hs.journal_files(db.journal_offset()):
         for event in events:
-            if not hs.is_uninstall(event) or not event.get("portalId"):
-                continue
-            tenant = db.tenant_by_hub(event["portalId"])
-            occurred = datetime.fromisoformat(str(event.get("occurredAt") or "1970-01-01T00:00:00+00:00"))
-            # A replayed or late event must not remove a portal that reinstalled afterwards.
-            if tenant and tenant["status"] == "active" and occurred > tenant["installed_at"]:
-                print(f"Portal {tenant['hub_id']} uninstalled the app (journal): deleting its data")
-                db.uninstall_tenant(tenant["id"])
-                removed += 1
+            try:
+                if not hs.is_uninstall(event) or not event.get("portalId"):
+                    continue
+                tenant = db.tenant_by_hub(event["portalId"])
+                occurred = _occurred_at(event.get("occurredAt"))
+                if occurred is None:
+                    print(f"WARN journal event without a usable occurredAt, skipped: {str(event)[:200]}")
+                    continue
+                # A replayed or late event must not remove a portal that reinstalled afterwards.
+                if tenant and tenant["status"] == "active" and occurred > tenant["installed_at"]:
+                    print(f"Portal {tenant['hub_id']} uninstalled the app (journal): deleting its data")
+                    db.uninstall_tenant(tenant["id"])
+                    removed += 1
+            except Exception as exc:  # one bad entry must not block every later uninstall
+                print(f"ERROR journal event {str(event)[:200]}: {type(exc).__name__}: {exc}")
         db.save_journal_offset(offset)
     return removed
+
+
+def ensure_subscriptions() -> None:
+    """Retry the per-portal uninstall subscription for portals whose install-time attempt failed."""
+    for tenant in db.active_hubspot_tenants():
+        try:
+            if hs.ensure_uninstall_subscription(tenant["hub_id"]):
+                print(f"Portal {tenant['hub_id']}: uninstall journal subscription created")
+        except Exception as exc:
+            print(f"WARN portal {tenant['hub_id']}: uninstall journal subscription failed: {exc}")
 
 
 # ── Loop ──────────────────────────────────────────────────────────────────────
@@ -249,6 +276,7 @@ def drain() -> bool:
 
 
 def main() -> None:
+    db.migrate()
     listener = psycopg.connect(db.DATABASE_URL, autocommit=True)
     listener.execute("LISTEN jobs")
 
@@ -258,6 +286,7 @@ def main() -> None:
     ).fetchone()["ok"]
     next_poll = time.monotonic()
     next_journal = time.monotonic()
+    next_subscriptions = time.monotonic()
     next_purge = time.monotonic()
 
     print(f"Worker started (hubspot poll: {'on' if is_scheduler and POLL_ENABLED else 'off'}, "
@@ -269,6 +298,10 @@ def main() -> None:
                 poll_hubspot()
             except Exception as exc:
                 print(f"ERROR hubspot poll: {type(exc).__name__}: {exc}")
+
+        if is_scheduler and JOURNAL_ENABLED and time.monotonic() >= next_subscriptions:
+            next_subscriptions = time.monotonic() + 3600
+            ensure_subscriptions()
 
         if is_scheduler and JOURNAL_ENABLED and time.monotonic() >= next_journal:
             next_journal = time.monotonic() + JOURNAL_INTERVAL

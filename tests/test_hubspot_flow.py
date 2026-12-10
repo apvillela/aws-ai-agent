@@ -273,3 +273,9 @@ def test_expired_journal_offset_restarts_from_the_earliest(portal, fake_server):
     requests.post(f"{fake_server}/_test/uninstall/{HUB}")
     assert worker.read_lifecycle_journal() == 1
     assert dbm.get_tenant(tenant["id"])["status"] == "uninstalled"
+
+
+def test_journal_tolerates_odd_timestamps():
+    assert worker._occurred_at(1765350000000).year == 2025
+    assert worker._occurred_at("2026-12-10T05:00:00").tzinfo is not None
+    assert worker._occurred_at("ontem") is None

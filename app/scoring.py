@@ -195,10 +195,10 @@ def score(empresa: dict | None, ctx: dict, icp: dict, matches: list[dict],
     if red_dominates and not main_hit:
         fit, fit_kind, fit_label = 0.0, "red", (red or {}).get("texto", "")
         fit_why = f"atividade parecida com perfil fora do ICP: \"{fit_label[:70]}…\""
+    if not (matches or main_hit or side_hit) and fit_kind == "none":
+        fit_kind = "unknown"
     if excluded and not main_hit:
         fit_kind, fit_label = "excluded", excluded[1]
-    if not (matches or main_hit or side_hit):
-        fit_kind = "unknown"
     fatores["fit_icp"] = {"pontos": round(fit, 1), "max": 40, "motivo": fit_why,
                           "rag": {"backend": backend, "positivo": pos and pos["similaridade"],
                                   "red_flag": red and red["similaridade"]}}
@@ -253,7 +253,7 @@ def score(empresa: dict | None, ctx: dict, icp: dict, matches: list[dict],
         # A closed CNPJ shown by a domain that is still paid for and online often means the
         # business moved to another CNPJ: still cold, but "confirm", not "discard".
         sources = {e.get("fonte") for e in (ctx.get("cnpj") or {}).get("evidencias") or []}
-        live_domain = bool(sources & {"site", "registro_br", "email_receita"})
+        live_domain = bool(sources & {"site", "registro_br"})  # a Receita e-mail doesn't prove the site is up
         gates.append("situacao_dominio_ativo" if live_domain else "situacao")
         caps.append((30 if live_domain else 5, f"empresa {situacao} na Receita" +
                      (f" desde {empresa['data_situacao']}" if empresa.get("data_situacao") else "")))
@@ -294,7 +294,7 @@ def score(empresa: dict | None, ctx: dict, icp: dict, matches: list[dict],
 
 TIER_HEAD = {"HOT": "Lead quente", "WARM": "Lead morno", "COLD": "Lead frio"}
 PORTE_FRASE = {"MEI": "um MEI", "ME": "uma microempresa", "EPP": "uma empresa de pequeno porte",
-               "DEMAIS": "uma empresa de médio ou grande porte"}
+               "DEMAIS": "uma empresa de porte Demais na Receita (não é ME nem EPP)"}
 PROOF_LABEL = {"email_receita": "pelo e-mail cadastrado na Receita", "registro_br": "pelo registro.br (titular do domínio)",
                "campo_formulario": "pelo CNPJ digitado no formulário", "home": "pelo rodapé do site",
                "privacidade": "pela política de privacidade do site", "termos": "pelos termos de uso do site",
@@ -369,9 +369,10 @@ def reason(f: dict) -> str:
         nome = company_name(e)
         if "situacao" in gates:
             since = _date_br(e.get("data_situacao"))
+            closed = e["situacao"] in ("BAIXADA", "NULA")
             parts.append(f"{nome} está {e['situacao'].lower()} na Receita" + (f" desde {since}" if since else "") +
-                         ": não tem como comprar.")
-            action = "Descarte."
+                         (": não tem como comprar." if closed else ": precisa regularizar o CNPJ antes de comprar com nota."))
+            action = "Descarte." if closed else "Não priorize."
         elif "situacao_dominio_ativo" in gates:
             since = _date_br(e.get("data_situacao"))
             parts.append(f"O CNPJ ligado a {f['domain']} ({nome}) está {e['situacao'].lower()} na Receita" +
@@ -386,7 +387,8 @@ def reason(f: dict) -> str:
             if f["capital"]:
                 bits.append(f"com capital social de {fmt_money(f['capital'])}")
             parts.append(f"{nome} é {', '.join(bits)}.")
-            desc, cnae = _sentence_case(e.get("cnae_descricao", "")), fmt_cnae(e.get("cnae", ""))
+            cnae = fmt_cnae(e.get("cnae", ""))
+            desc = _sentence_case(e.get("cnae_descricao", "")) or (f"CNAE {cnae}" if cnae else "")
             label = f["fit_label"]
             short = (label[:60].rsplit(" ", 1)[0] + "…") if len(label) > 60 else label
             fit_sentence = {
@@ -397,6 +399,8 @@ def reason(f: dict) -> str:
                 "excluded": f"A atividade principal, {desc} (CNAE {cnae}), está fora do seu perfil ({label}).",
                 "none": f"A atividade, {desc} (CNAE {cnae}), não tem relação clara com o seu perfil de cliente ideal.",
             }.get(f["fit_kind"])
+            if fit_sentence and desc.startswith("CNAE "):
+                fit_sentence = fit_sentence.replace(f" (CNAE {cnae})", "")
             if fit_sentence and desc:
                 parts.append(fit_sentence)
             if "mei" in gates:

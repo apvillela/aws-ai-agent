@@ -39,6 +39,14 @@ def conn() -> psycopg.Connection:
     return c
 
 
+def migrate() -> None:
+    """Apply app/schema.sql (idempotent) so an existing volume picks up new tables and columns."""
+    path = os.path.join(os.path.dirname(__file__), "schema.sql")
+    with conn().transaction():
+        conn().execute("SELECT pg_advisory_xact_lock(hashtext('sentinel-migrate'))")
+        conn().execute(open(path, encoding="utf-8").read())
+
+
 # ── Token encryption ──────────────────────────────────────────────────────────
 
 def _fernet():

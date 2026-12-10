@@ -160,6 +160,7 @@ UNINSTALL_EVENT = "4-1916193"
 JOURNAL_SCOPES = ("developer.webhooks_journal.read developer.webhooks_journal.subscriptions.read "
                   "developer.webhooks_journal.subscriptions.write")
 MAX_JOURNAL_FILES = 50
+JOURNAL_DEADLINE = 20.0  # seconds per read, so the worker loop isn't stalled
 _app_token: dict = {"value": None, "expires": 0.0}
 
 
@@ -192,9 +193,17 @@ def _app_request(method: str, path: str, **kwargs) -> requests.Response:
 
 def ensure_uninstall_subscription(hub_id: int) -> bool:
     """Subscribe this portal's uninstall event to the journal. True if it was created now."""
-    response = _app_request("GET", f"/webhooks-journal/subscriptions/{API_VERSION}")
-    response.raise_for_status()
-    for sub in response.json().get("results", []):
+    subs, after = [], None
+    for _ in range(20):
+        response = _app_request("GET", f"/webhooks-journal/subscriptions/{API_VERSION}",
+                                params={"after": after} if after else None)
+        response.raise_for_status()
+        body = response.json()
+        subs.extend(body.get("results", []))
+        after = (body.get("paging") or {}).get("next", {}).get("after")
+        if not after:
+            break
+    for sub in subs:
         if (sub.get("subscriptionType") == "APP_LIFECYCLE_EVENT" and str(sub.get("eventTypeId")) == UNINSTALL_EVENT
                 and str(sub.get("portalId")) in (str(hub_id), "None")):
             return False
@@ -213,7 +222,10 @@ def journal_files(offset: str | None):
     the offset after handling each file, so a crash resumes where it stopped.
     """
     current, restarted = offset, False
+    deadline = time.monotonic() + JOURNAL_DEADLINE
     for _ in range(MAX_JOURNAL_FILES):
+        if time.monotonic() > deadline:
+            return
         path = (f"/webhooks-journal/journal/{API_VERSION}/offset/{current}/next" if current
                 else f"/webhooks-journal/journal/{API_VERSION}/earliest")
         response = _app_request("GET", path)
@@ -229,6 +241,8 @@ def journal_files(offset: str | None):
         pointer = response.json()
         if not pointer.get("url"):
             return
+        if restarted and offset and pointer.get("currentOffset") == offset:
+            return  # the "expired" 404 was just the end of the journal: nothing new to replay
         file = requests.get(pointer["url"], timeout=TIMEOUT)
         file.raise_for_status()
         body = file.json()
