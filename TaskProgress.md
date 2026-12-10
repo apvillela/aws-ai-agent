@@ -273,12 +273,14 @@ Roteiro: `~/ALLPROJECTS/_analises/sentinel.md`. Trabalho autônomo da noite de 2
 - [x] Modelo fixado `gemini-2.5-flash-lite` (+ aviso se a API servir outro), teto de 4 iterações
 - [x] Teto de custo diário por tenant e global (`llm_usage`), disjuntor de 10 min após 402/429
 - [x] LangChain removido: chamadas de ferramenta nativas do google-genai
+- [x] Robustez: conexão Postgres por thread na API, refresh de token serializado entre processos, lead não é regravado após desinstalação, guarda de SSRF no scraper, e-mail/nome do contato removidos dos jobs concluídos (expurgo após 40 dias)
 
 ### 2. Cascata de CNPJ com prova ✅ (`app/cnpj.py`, `scripts/h1_cnpj.py`)
 - [x] Fontes: registro.br RDAP (titular do domínio .br), site (home/rodapé, privacidade, termos, contato, sobre, JSON-LD, respeita robots.txt), e-mail declarado na Receita (CNPJá aberto → ReceitaWS), campo do formulário
 - [x] Dígitos verificadores, contexto de terceiro ("desenvolvido por", gateways), blocklist verificada de 12 gateways, CNAE típico de agência/pagamento exige corroboração
 - [x] Grava só com confiança alta e guarda a evidência (URL + trecho); QSA nunca armazenado; e-mails da Receita reduzidos ao domínio
 - [x] **H1 medido em 100 domínios reais** (lista montada por agente a partir de fontes públicas, às cegas quanto ao CNPJ): **66/100 gravados, 66/66 certos** na conferência à mão (`data/h1/conferencia.csv`). Sem os 4 domínios que coincidiram com o conjunto de desenvolvimento: 62/96. Fontes: rodapé 27, registro.br 26, privacidade 10, e-mail Receita 3. Mediana 1,6 s/domínio.
+- [x] Rodada de controle do zero (cache novo, depois do guarda de SSRF): 63/100, mesmos CNPJs; as 3 perdas eram respostas do registro.br sem o id do titular (sob carga) gravadas como negativas no cache. Corrigido (não cacheia) → os 3 voltam: 66/100 idênticos
 - [ ] Conferência independente por outro agente (caiu por limite de uso; refazer)
 - [ ] H1b (% de e-mail pessoal em leads reais) precisa de leads reais
 
@@ -301,7 +303,7 @@ Roteiro: `~/ALLPROJECTS/_analises/sentinel.md`. Trabalho autônomo da noite de 2
 - [x] OAuth com state assinado, `/oauth/2026-09/token`, refresh, tokens Fernet; desinstalação por `invalid_grant` e `DELETE external-install`; dados do portal apagados
 - [x] `tenants` + `tenant_id` em leads/jobs/profiles/llm_usage, ICP e cotas por cliente
 - [x] `scripts/fake_hubspot.py` + `docker-compose.fake.yml`; ponta a ponta com stack real e domínios reais: instalação → 6 propriedades → webhook → score → write-back → 3 tarefas HOT → poller pegou contato sem webhook
-- [x] 44 testes offline (`tests/`), rodando no CI
+- [x] 48 testes offline (`tests/`), rodando no CI
 - [ ] BLOQUEIO: conta de desenvolvedor HubSpot → `hs project upload`, portal de teste, instalação real (`docs/hubspot-app.md`)
 - [ ] Journal de webhooks para desinstalação (opcional; hoje `invalid_grant` em ≤15 min)
 
