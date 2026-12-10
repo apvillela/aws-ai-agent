@@ -224,3 +224,29 @@ Webhooks get a 5 s timeout, batch up to 100 events, and retry for 24 h.
 - `sentinel-ingest` is disabled (reserved concurrency = 0) to keep the public demo from costing
   anything. The account-wide Lambda concurrency limit is 10.
 - BigQuery uses `WRITE_APPEND`, so re-scoring a lead appends a second row rather than replacing it.
+
+---
+
+## Step 11: Cloud-free branch (`postgres`) ✅
+
+AWS removed entirely; same event-driven pipeline on Postgres + pgvector + Docker Compose.
+
+- [x] `app/schema.sql`: `profiles` (pgvector HNSW), `leads`, `jobs` queue, `pg_notify` trigger, outbox trigger, `lead_analytics` view
+- [x] `app/db.py`: SKIP LOCKED claim with lease-based visibility timeout, backoff, `dead` = DLQ
+- [x] `app/api.py`: FastAPI port of the TS ingest (validation, API key, daily quota) + HubSpot webhook (HMAC v3)
+- [x] `app/worker.py`: enrich + crm_sync + poller (advisory-lock singleton), LISTEN loop
+- [x] `agent.py` rag_tool → pgvector; `hubspot.py` SSM → env vars, SQS → `jobs`
+- [x] Scripts ported; CI = compose smoke test (+ Gemini suite on dispatch)
+- [x] Removed: SAM template, Lambdas, TS ingest, WIF/OIDC infra, BigQuery pipeline
+
+### Verified locally
+- [x] `test_rag.py` passes against the Pinecone baselines (max drift 0.0008)
+- [x] `POST /leads`: 403 without key, 400 on invalid payload, 202 → worker → `leads` row (FinCore VIP 84.4)
+- [x] Quota: 3rd lead with `DAILY_LEAD_QUOTA=3` → 429
+- [x] Outbox: HubSpot-sourced lead enqueues `crm_sync`; manual leads don't
+- [x] Retry + DLQ: crm_sync without token → backoff → `dead` after 3 attempts
+- [x] Webhook: valid HMAC → reaches contact resolution; wrong secret → 401
+
+### Not done
+- [ ] Real HubSpot round-trip (needs an account, same as Step 10)
+- [ ] Deploy target (VPS/Pulumi); runs locally only
