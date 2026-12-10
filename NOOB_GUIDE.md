@@ -1,96 +1,85 @@
-# Noob Guide: Como rodar o Projeto Sentinel do zero (branch `postgres`)
+# Noob Guide: como rodar o Sentinel do zero
 
-Nesta branch não tem nuvem nenhuma: tudo roda na sua máquina com Docker. Só o Gemini (a IA) é externo.
+Tudo roda na sua máquina com Docker. Externos: Gemini (opcional) e as fontes públicas de CNPJ
+(registro.br, BrasilAPI, CNPJá, ReceitaWS) e o site de cada empresa.
 
 ## O que o projeto faz (em 30 segundos)
 
-Você manda um lead (empresa, setor, tamanho, orçamento, e-mail). Ele cai numa fila no Postgres, um
-worker pega, a IA compara o lead com 18 perfis de cliente ideal (busca vetorial com pgvector), um
-cálculo fixo dá a nota de 0 a 100 e a classificação (VIP / HOT / COLD), e o resultado vai pra tabela
-`leads`. Se o lead veio do HubSpot, a nota é escrita de volta no contato.
-
-## Pré-requisitos
-
-1. **Docker** com Compose (`docker compose version` tem que funcionar)
-2. **Chave do Gemini**: https://aistudio.google.com/apikey (grátis)
+Chega um lead com e-mail `fulana@empresa.com.br`. O worker descobre o CNPJ da empresa pelo domínio
+(registro.br, rodapé ou política de privacidade do site, e-mail cadastrado na Receita) e só aceita com
+prova. Puxa os dados públicos da Receita (porte, CNAE, situação, idade, capital, MEI), compara com o
+perfil de cliente ideal (ICP) e dá nota de 0 a 100, prioridade (HOT / WARM / COLD) e o motivo em
+português. Se veio do HubSpot, grava tudo no contato e, se for HOT, cria uma tarefa para o vendedor.
 
 ## Passo 1: Configurar
 
 ```bash
-git checkout postgres
 cp .env.example .env
 ```
 
-Abra o `.env` e preencha:
-- `GEMINI_API_KEY` = a chave do Gemini
-- `API_KEY` = qualquer senha que você inventar (é o que protege o `POST /leads`)
+No `.env`: `API_KEY` (uma senha sua, protege o `POST /leads`). `GEMINI_API_KEY` é opcional: sem ela
+(ou sem crédito) o motivo sai de um modelo fixo, com a mesma nota. Para o app HubSpot veja
+`docs/hubspot-app.md`.
 
-## Passo 2: Subir tudo
+## Passo 2: Subir
 
 ```bash
 docker compose up -d --build
 ```
 
-Isso sobe 3 containers:
-- `db`: Postgres com pgvector. Na primeira vez ele roda `app/schema.sql` e cria as tabelas.
-- `api`: recebe os leads em `http://localhost:8000`
-- `worker`: processa a fila
+`db` (Postgres + pgvector, roda `app/schema.sql` na primeira vez), `api` (porta 8000), `worker`.
+Porta ocupada? `DB_PORT=55432 API_PORT=18000 docker compose up -d`.
 
-> Erro de "port already in use"? Use outras portas: `DB_PORT=55432 API_PORT=18000 docker compose up -d`
-
-## Passo 3: Popular os vetores (uma vez só)
+## Passo 3: Mandar um lead
 
 ```bash
-docker compose run --rm worker python scripts/seed_vectors.py
-docker compose run --rm worker python scripts/test_rag.py
+curl -X POST localhost:8000/leads -H "x-api-key: SUA_API_KEY" -H "Content-Type: application/json" \
+  -d '{"contact_email":"contato@totvs.com"}'
+docker compose logs -f worker      # "Saved lead ... tier=HOT score=97.0 cnpj=yes"
+docker compose exec db psql -U sentinel -c "select email_domain, cnpj, cnpj_fonte, score, tier, summary from leads"
 ```
 
-O segundo comando tem que terminar com `All RAG tests PASSED`.
+Campos opcionais: `cnpj`, `company_name`, `contact_name` (só para checar se é sócio; nunca vai para a
+IA), `numemployees`, `industry`.
 
-## Passo 4: Mandar um lead
+## Passo 4: Testes
 
 ```bash
-curl -X POST localhost:8000/leads \
-  -H "Content-Type: application/json" -H "x-api-key: SUA_API_KEY" \
-  -d '{"company_name":"FinCore","sector":"fintech","company_size":200,"budget_signal":"high","contact_email":"cto@fincore.io"}'
+docker compose run --rm -v "$PWD:/srv" worker python -m pytest -q tests   # offline, ~3 s
+docker compose run --rm worker python scripts/test_agent.py                 # rede real, sem IA
 ```
 
-Resposta esperada: `202` com um `lead_id`. Acompanhe o worker:
+## Backtest (planilha de leads antigos)
 
 ```bash
-docker compose logs -f worker
+docker compose run --rm -v "$PWD:/srv" worker python scripts/backtest.py planilha.csv --icp icp.json
 ```
 
-Depois de uns 10–20s aparece `Saved lead ... tier=VIP`. Pra ver no banco:
-
-```bash
-docker compose exec db psql -U sentinel -c "select company_name, score, tier from leads"
-```
+O CSV precisa de uma coluna de e-mail e uma de resultado (ganho/perdido). Sai um ranking
+(`planilha_ranking.csv`) e o resumo "X dos Y negócios ganhos seriam HOT". Demonstração:
+`data/backtest/sintetico.csv` (dados fictícios, com `--offline`).
 
 ## Como olhar a fila
 
 ```bash
-docker compose exec db psql -U sentinel -c "select id, topic, status, attempts, last_error from jobs"
+docker compose exec db psql -U sentinel -c "select id, topic, tenant_id, status, attempts, last_error from jobs"
 ```
 
-- `pending`: esperando ou em retry
-- `done`: processado
-- `dead`: falhou 3 vezes (é a "DLQ"). Pra tentar de novo:
-  `update jobs set status='pending', attempts=0, available_at=now() where status='dead';`
+`pending` (esperando ou em retry), `done`, `dead` (falhou 3 vezes; tentar de novo:
+`update jobs set status='pending', attempts=0, available_at=now() where status='dead';`).
 
 ## Problemas comuns
 
 | Sintoma | Causa |
 |---|---|
-| `403 Forbidden` no `/leads` | header `x-api-key` errado ou `API_KEY` vazio no `.env` |
-| `429 Daily quota exceeded` | passou de `DAILY_LEAD_QUOTA` leads em 24h |
-| `No similar profiles found` | faltou o Passo 3 |
-| Mudei `schema.sql` e nada mudou | ele só roda com o banco vazio: `docker compose down -v` e suba de novo |
-| `KeyError: 'GEMINI_API_KEY'` no worker | `.env` sem a chave; depois de corrigir, `docker compose up -d` |
+| `403` no `/leads` | `x-api-key` errado ou `API_KEY` vazio |
+| `429 Lead quota exceeded` | passou da cota do tenant (`tenants.daily_lead_quota` / `monthly_lead_quota`) |
+| `WARN: agent failed (... 402 ...)` | Gemini sem crédito: a nota sai igual, com motivo do modelo fixo; a IA pausa 10 min |
+| Mudei `schema.sql` e nada mudou | `docker compose exec -T db psql -U sentinel < app/schema.sql` (é idempotente) |
 
 ## Desligar
 
 ```bash
-docker compose down      # para tudo, mantém os dados
-docker compose down -v   # para tudo e apaga o banco
+docker compose down      # mantém os dados
+docker compose down -v   # apaga o banco
 ```

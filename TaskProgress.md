@@ -210,15 +210,17 @@ Webhooks get a 5 s timeout, batch up to 100 events, and retry for 24 h.
 - [x] Verified: forged/absent signature → clean 401; correctly computed HMAC → accepted
       (failed only at the placeholder token, proving the signature path)
 
-### Remaining — needs a HubSpot account, cannot be automated
-- [ ] Create the private app; scopes `crm.objects.contacts.read` + `.write`
-- [ ] `aws ssm put-parameter --name /sentinel/hubspot_access_token --value <token> --type SecureString --overwrite`
-- [ ] `aws ssm put-parameter --name /sentinel/hubspot_client_secret --value <secret> --type SecureString --overwrite`
+### Remaining — OBSOLETE (2026-12-10)
+Legacy private apps can no longer be created (sunset Sep/Oct 2026). Replaced by the OAuth app in
+project format, Step 12. The items below are kept only as history.
+- [ ] ~~Create the private app; scopes `crm.objects.contacts.read` + `.write`~~
+- [ ] (obsolete) `aws ssm put-parameter --name /sentinel/hubspot_access_token --value <token> --type SecureString --overwrite`
+- [ ] (obsolete) `aws ssm put-parameter --name /sentinel/hubspot_client_secret --value <secret> --type SecureString --overwrite`
       (currently holds a random placeholder, so the webhook fails closed)
-- [ ] `python scripts/setup_hubspot_properties.py`
-- [ ] Point the private app's webhook at `POST /prod/hubspot/webhook`, subscribing to
+- [ ] (obsolete) `python scripts/setup_hubspot_properties.py`
+- [ ] (obsolete) Point the private app's webhook at `POST /prod/hubspot/webhook`, subscribing to
       **`contact.creation` only** — see the feedback-loop trap in `CLAUDE.md`
-- [ ] `sam deploy --parameter-overrides HubSpotPollState=ENABLED`
+- [ ] (obsolete) `sam deploy --parameter-overrides HubSpotPollState=ENABLED`
 
 ### Known, deliberate
 - `sentinel-ingest` is disabled (reserved concurrency = 0) to keep the public demo from costing
@@ -248,5 +250,66 @@ AWS removed entirely; same event-driven pipeline on Postgres + pgvector + Docker
 - [x] Webhook: valid HMAC → reaches contact resolution; wrong secret → 401
 
 ### Not done
-- [ ] Real HubSpot round-trip (needs an account, same as Step 10)
-- [ ] Deploy target (VPS/Pulumi); runs locally only
+- [ ] Real HubSpot round-trip → moved to Step 12 (needs a developer account)
+- [ ] Deploy target (VPS); runs locally only
+
+---
+
+## Step 12: Produto para HubSpot Starter no Brasil (branch `foco-original/app-hubspot`) ✅ (sem conta HubSpot)
+
+Roteiro: `~/ALLPROJECTS/_analises/sentinel.md`. Trabalho autônomo da noite de 2026-12-09/10.
+
+### Baseline antes de mudar
+- [x] WIP da `postgres` commitado em 4 commits e pushado
+- [x] Smoke do CI: 403 sem chave, 202 com chave, 1 job ✅
+- [x] `test_rag.py` / `test_agent.py`: **não rodam** — `GEMINI_API_KEY` responde 402 (créditos pré-pagos esgotados), inclusive embeddings
+
+### 1. Bombas de custo e bugs ✅
+- [x] Dedup no enqueue: `jobs.dedup_key` único por tópico, vale para qualquer status
+- [x] Quota em `db.enqueue_leads` (único caminho: API, webhook, poller): diária + mensal com +20% e aviso
+- [x] Poller nunca reenfileira job `dead` (mesma chave `tenant:contato`)
+- [x] `numemployees` lido como faixa ("25-50" → 25, "1000+" → 1000)
+- [x] `hs_lead_status` fora do papel de orçamento (orçamento saiu do score)
+- [x] Modelo fixado `gemini-2.5-flash-lite` (+ aviso se a API servir outro), teto de 4 iterações
+- [x] Teto de custo diário por tenant e global (`llm_usage`), disjuntor de 10 min após 402/429
+- [x] LangChain removido: chamadas de ferramenta nativas do google-genai
+
+### 2. Cascata de CNPJ com prova ✅ (`app/cnpj.py`, `scripts/h1_cnpj.py`)
+- [x] Fontes: registro.br RDAP (titular do domínio .br), site (home/rodapé, privacidade, termos, contato, sobre, JSON-LD, respeita robots.txt), e-mail declarado na Receita (CNPJá aberto → ReceitaWS), campo do formulário
+- [x] Dígitos verificadores, contexto de terceiro ("desenvolvido por", gateways), blocklist verificada de 12 gateways, CNAE típico de agência/pagamento exige corroboração
+- [x] Grava só com confiança alta e guarda a evidência (URL + trecho); QSA nunca armazenado; e-mails da Receita reduzidos ao domínio
+- [x] **H1 medido em 100 domínios reais** (lista montada por agente a partir de fontes públicas, às cegas quanto ao CNPJ): **66/100 gravados, 66/66 certos** na conferência à mão (`data/h1/conferencia.csv`). Sem os 4 domínios que coincidiram com o conjunto de desenvolvimento: 62/96. Fontes: rodapé 27, registro.br 26, privacidade 10, e-mail Receita 3. Mediana 1,6 s/domínio.
+- [ ] Conferência independente por outro agente (caiu por limite de uso; refazer)
+- [ ] H1b (% de e-mail pessoal em leads reais) precisa de leads reais
+
+### 3. Score novo ✅ (`app/scoring.py`)
+- [x] Regras sobre dados da Receita (porte, CNAE, situação, idade, capital, MEI) + RAG contra o ICP do tenant (TF-IDF offline; pgvector opcional)
+- [x] Tier HOT/WARM/COLD e motivo em pt-BR com a prova do CNPJ; travas (baixada, pessoal, MEI, CNAE excluído, UF)
+- [x] Contato identificado pelo domínio do e-mail; campo `company` não é mais obrigatório
+
+### 4. Backtest offline ✅ (`scripts/backtest.py`)
+- [x] CSV (e-mail + ganho/perdido) → ranking + "X dos Y negócios ganhos seriam HOT", taxa por tier, concordância par a par
+- [x] CSV sintético realista (80 leads, empresas fictícias): 17/25 ganhos seriam HOT, concordância 76% — **demonstração, não valida a H2**
+- [x] Teste: embaralhar a coluna de resultado não muda nenhuma nota
+
+### 5. Tarefa HOT + propriedades ✅
+- [x] `sentinel_score`, `_tier`, `_motivo`, `_cnpj`, `_cnpj_fonte`, `_scored_at` (grupo `sentinel`, criados na instalação)
+- [x] Tarefa via API de tarefas (assoc. 204, dono do contato, prioridade alta), no máximo uma por contato
+
+### 6. App formato projetos + multi-tenant ✅ (sem conta)
+- [x] `hubspot-app/` (plataforma 2026.09, OAuth, webhooks `contact.creation` + `contact.privacyDeletion`)
+- [x] OAuth com state assinado, `/oauth/2026-09/token`, refresh, tokens Fernet; desinstalação por `invalid_grant` e `DELETE external-install`; dados do portal apagados
+- [x] `tenants` + `tenant_id` em leads/jobs/profiles/llm_usage, ICP e cotas por cliente
+- [x] `scripts/fake_hubspot.py` + `docker-compose.fake.yml`; ponta a ponta com stack real e domínios reais: instalação → 6 propriedades → webhook → score → write-back → 3 tarefas HOT → poller pegou contato sem webhook
+- [x] 44 testes offline (`tests/`), rodando no CI
+- [ ] BLOQUEIO: conta de desenvolvedor HubSpot → `hs project upload`, portal de teste, instalação real (`docs/hubspot-app.md`)
+- [ ] Journal de webhooks para desinstalação (opcional; hoje `invalid_grant` em ≤15 min)
+
+### 7. Rascunhos ✅ (`docs/lancamento/`, nada enviado)
+- [x] Oferta 1 página, 20 convites (5 agências, 15 gestores) + follow-ups, roteiro do vídeo de 2 min, termos, privacidade, DPA (rascunhos para advogado)
+
+### Bloqueios (só o Alexandre)
+- [ ] Crédito no Gemini (402) — sem isso o agente não escreve o motivo; a nota sai igual
+- [ ] Conta de desenvolvedor HubSpot (SMS/CAPTCHA) e portal de teste
+- [ ] Domínio + VPS com HTTPS para o `targetUrl` do webhook e o redirect OAuth
+- [ ] ME + contador, termos revisados por advogado
