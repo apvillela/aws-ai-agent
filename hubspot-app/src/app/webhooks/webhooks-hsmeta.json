@@ -1,0 +1,11 @@
+{
+  "uid": "sentinel_webhooks",
+  "type": "webhooks",
+  "config": {
+    "settings": { "targetUrl": "https://SENTINEL_PUBLIC_HOST/hubspot/webhook", "maxConcurrentRequests": 10 },
+    "subscriptions": {
+      "legacyCrmObjects": [ { "subscriptionType": "contact.creation", "active": true } ],
+      "hubEvents": [ { "subscriptionType": "contact.privacyDeletion", "active": true } ]
+    }
+  }
+}

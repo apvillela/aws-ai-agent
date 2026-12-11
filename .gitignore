@@ -15,3 +15,5 @@ env.local.json
 # OS
 .DS_Store
 Thumbs.db
+data/cache/
+/demo/

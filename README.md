@@ -1,125 +1,82 @@
-# Sentinel: AI Lead Enrichment Pipeline
+# Sentinel: B2B lead scoring for HubSpot Starter, built for Brazil
 
-Event-driven pipeline that scores and classifies sales leads using a LangChain ReAct agent with RAG
-(Retrieval-Augmented Generation), wired straight into HubSpot.
+A new contact lands in HubSpot. Sentinel finds the company's **CNPJ from the e-mail domain, with
+proof**, reads the public Receita record (size, CNAE, status, age, capital, MEI), compares it with the
+customer's ideal customer profile (RAG), and writes back a **score, a tier and the reason in
+Portuguese**. When the lead is HOT it **creates a task in the owner's queue**. An AI agent orchestrates
+the tools and explains the result; the number itself is always deterministic.
 
-> **Branch `postgres`: no cloud.** The whole pipeline runs on Postgres + pgvector with Docker Compose.
-> The AWS serverless version (SAM, Lambda, SQS, DynamoDB, S3 Vectors) lives on `main`.
+> **Branch `postgres`: no cloud.** Postgres + pgvector + Docker Compose. The AWS serverless version
+> lives on `main`.
 
 ```
-HubSpot (free CRM)
- ├─ webhook contact.creation ─► api (HMAC v3) ─────┐
- └─ worker poller (reconciliation) ────────────────┤
-                                                   ├─► jobs queue (Postgres)
-POST /leads (API key) ─► api ──────────────────────┘        │  LISTEN/NOTIFY
-                                                            ▼
-                       worker (Python/LangChain ReAct)
-                        ├─ RAG via pgvector + Gemini embeddings
-                        ├─ Deterministic scoring
-                        └─► leads ─┬─ outbox trigger ─► crm_sync job ─► HubSpot contact properties
-                                   └─ lead_analytics view ─► Looker Studio / Metabase
+HubSpot portal (OAuth app, project format 2026.09)
+ ├─ webhook contact.creation (one URL, all portals, HMAC v3) ─► api ─┐
+ └─ worker poller per portal (missed / deferred contacts) ───────────┤
+POST /leads (demo tenant, API key) ─► api ───────────────────────────┤ quota + dedup (per tenant)
+                                                                     ▼
+                                                     jobs (Postgres, SKIP LOCKED, LISTEN/NOTIFY)
+worker: enrich ─► agent (Gemini, native tool calls, pinned model, cost cap)
+                   ├─ identificar_empresa: registro.br RDAP · site footer/privacy page · Receita e-mail · form field
+                   ├─ comparar_icp: RAG over the tenant's ICP (lexical, or pgvector with embeddings)
+                   └─ calcular_score: rules on Receita data ─► score · tier · reason (pt-BR)
+        ─► leads ─trigger─► crm_sync (sentinel_* properties) + hot_task (one task per contact)
 ```
 
-## Stack
+## What was measured
 
-| Layer | Tech |
-|---|---|
-| API | Python 3.12, FastAPI |
-| AI Agent | Python 3.12, LangChain ReAct |
-| LLM | Gemini 2.5 Flash |
-| Embeddings | `gemini-embedding-001` (1024 dims) |
-| Vector DB | pgvector (HNSW, cosine) |
-| Queue + DLQ | Postgres (`FOR UPDATE SKIP LOCKED`, `LISTEN/NOTIFY`) |
-| Storage | Postgres |
-| CRM | HubSpot (free tier) |
-| Analytics | Postgres view + any BI tool with a Postgres connector |
-| Runtime | Docker Compose |
-| CI | GitHub Actions |
-
-## How it works
-
-1. **Ingest:** a lead arrives from one of three paths: a HubSpot webhook, the scheduled HubSpot
-   reconciliation, or a direct `POST /leads`. All three insert into the same `jobs` queue, and both CRM
-   paths share one mapping function so a lead scores identically regardless of how it got in.
-2. **Wake-up:** inserting a job fires `pg_notify`; idle workers are blocked on `LISTEN` and pick it up
-   at once. Workers claim with `FOR UPDATE SKIP LOCKED`, so you can scale them horizontally without
-   double-processing.
-3. **AI Enrichment:** the worker runs a LangChain ReAct agent that:
-   - uses `rag_tool` to search pgvector for semantically similar ideal customer profiles
-   - uses `calculator_tool` to compute a deterministic score (0–100) and tier (VIP/HOT/COLD)
-   - the LLM never invents the score; if its final answer disagrees with the calculator, the
-     calculator wins
-   - red-flag profiles are penalised: sector score drops to 0
-4. **Storage + outbox:** the result is upserted into `leads`. A trigger enqueues the HubSpot
-   write-back **in the same transaction**, so a scored lead can never exist without its sync job.
-5. **Failure handling:** a claimed job is leased, not locked. A crashed worker's job reappears after
-   the visibility timeout; failures retry with exponential backoff and park as `dead` (the DLQ) after
-   3 attempts.
-
-## Scoring breakdown
-
-| Component | Points | Source |
+| Check | Result | Reproduce |
 |---|---|---|
-| RAG similarity | 0–40 | cosine similarity × 40 |
-| Company size | 0–20 | employees / 10, capped at 200 |
-| Sector match | 0–25 | similarity × 25 (0 if red_flag) |
-| Budget signal | 0–15 | high=15, medium=10, low=5, unknown=0 |
+| CNPJ found from the domain, sample 1: 100 real B2B domains (tech-heavy, tidy sites) | **66/100 written** (high confidence only), **66/66 right** on a hand check; independent check of 30: 30/30 | `python scripts/h1_cnpj.py data/h1/dominios.csv` · `--avaliar data/h1/conferencia.csv` |
+| Same, sample 2: 100 lead-like e-mails of Brazilian SMBs (trade-fair catalogs; 13 at free providers, 10 fictitious personal) | **55/100 written** (55/77 with a company domain, 0/23 provider/personal), **55/55 right** (53/55 strict) | `python scripts/h1_cnpj.py data/h1/amostra2.csv --out data/h1/resultado2.csv` · `--avaliar data/h1/conferencia2.csv` |
+| Demo for a video, no HubSpot account | `make demo`: fake HubSpot, 30 real leads of sample 2, report in `demo/relatorio.html` | `make demo` · `make demo-down` |
+| Backtest CLI on a synthetic CSV (80 leads) | "17 dos 25 negócios ganhos seriam HOT" — demo data, proves the tool, not the model | `python scripts/backtest.py data/backtest/sintetico.csv --icp data/backtest/sintetico_icp.json --cache data/backtest/sintetico_cache.json --offline` |
+| Full flow against a fake HubSpot (install → webhook → score → write-back → task → uninstall via journal or refresh) | 63 offline tests | `docker compose run --rm -v "$PWD:/srv" worker python -m pytest -q tests` |
 
-**Tiers:** VIP ≥ 75 | HOT 50–74 | COLD < 50
+## Score (0–100), deterministic
+
+| Component | Points | From |
+|---|---|---|
+| ICP fit | 0–40 | main CNAE in the ICP (40), secondary (25), or RAG similarity to an ICP profile (≤30); red-flag match → 0 |
+| Size | 0–20 | Receita porte weighted by the ICP (HubSpot `numemployees` range if no CNPJ) |
+| Maturity | 0–15 | years since opening vs the ICP minimum |
+| Capital | 0–15 | capital social vs the ICP minimum |
+| Contact | 0–10 | corporate domain, proven company, lead is a partner (QSA, checked live, never stored) |
+
+Gates force COLD: company not ATIVA (≤5), personal e-mail without CNPJ (≤15), MEI when the ICP
+excludes it (≤25), excluded CNAE (≤25), region outside the ICP (≤35). Without a proven CNPJ the lead
+can't reach HOT. Tiers: HOT ≥ 70 (per tenant), WARM ≥ 40, COLD below.
+
+## Cost guards
+
+Pinned model (`gemini-2.5-flash-lite`, mismatch logged) · ≤4 agent iterations · daily LLM budget per
+tenant and global · circuit breaker after 402/429 · deterministic fallback with the same score ·
+dedup per contact across every status (a dead job is never re-bought by the poller) · daily and
+monthly lead quota (+20% tolerance, warned, never silent) on every ingest path · 30-day cache of
+public company data.
 
 ## Quick start
 
-Prerequisites: Docker with Compose, and a Google AI Studio API key (Gemini).
-
 ```bash
-git clone https://github.com/apvillela/aws-ai-agent.git && cd aws-ai-agent
-git checkout postgres
-cp .env.example .env        # fill in GEMINI_API_KEY and API_KEY
-
+cp .env.example .env          # GEMINI_API_KEY (optional: USE_LLM=false runs without it), API_KEY
 docker compose up -d --build
-docker compose run --rm worker python scripts/seed_vectors.py   # 18 profiles into pgvector
-docker compose run --rm worker python scripts/test_rag.py       # regression baselines
-
-curl -X POST localhost:8000/leads \
-  -H "Content-Type: application/json" -H "x-api-key: $API_KEY" \
-  -d '{"company_name":"FinCore","sector":"fintech","company_size":200,"budget_signal":"high","contact_email":"cto@fincore.io"}'
-
-docker compose logs -f worker
-docker compose exec db psql -U sentinel -c "select company_name, score, tier from leads"
+curl -X POST localhost:8000/leads -H "x-api-key: $API_KEY" -H 'content-type: application/json' \
+  -d '{"contact_email":"contato@totvs.com"}'
+docker compose exec db psql -U sentinel -c "select email_domain, cnpj, cnpj_fonte, score, tier, summary from leads"
 ```
 
-Ports 5432/8000 taken? `DB_PORT=55432 API_PORT=18000 docker compose up -d`.
+HubSpot app: `docs/hubspot-app.md` (runs end to end against `scripts/fake_hubspot.py` with
+`docker-compose.fake.yml`, no account needed).
 
-### HubSpot (optional)
-
-```bash
-export HUBSPOT_ACCESS_TOKEN=pat-na1-...
-python scripts/setup_hubspot_properties.py     # 4 of the free tier's 10 custom slots
-```
-
-Set `HUBSPOT_ACCESS_TOKEN`, `HUBSPOT_CLIENT_SECRET` and `HUBSPOT_POLL_ENABLED=true` in `.env`, run
-`docker compose up -d`, then point the private app's webhook at `https://<your-host>/hubspot/webhook`.
-
-> **Subscribe to `contact.creation` only.** The sync job writes `sentinel_*` back onto the contact;
-> subscribing to `contact.propertyChange` would make that write re-trigger enrichment in a loop.
-
-## Project structure
+## Layout
 
 ```
-├── app/
-│   ├── schema.sql      # tables, queue, outbox trigger, analytics view
-│   ├── db.py           # connection + enqueue/claim/ack/fail
-│   ├── api.py          # FastAPI: /leads, /hubspot/webhook, /health
-│   ├── worker.py       # enrich, crm_sync, HubSpot poller
-│   ├── agent.py        # ReAct agent (rag_tool + calculator_tool)
-│   └── hubspot.py      # HubSpot auth, mapping, write-back
-├── scripts/
-│   ├── seed_vectors.py
-│   ├── test_rag.py     # RAG suite with pinned baselines
-│   ├── test_agent.py
-│   └── setup_hubspot_properties.py
-├── Dockerfile
-└── docker-compose.yml
+app/        api.py · worker.py · agent.py · cnpj.py · scoring.py · hubspot.py · db.py · schema.sql
+scripts/    h1_cnpj.py · backtest.py · fake_hubspot.py · test_agent.py · seed_vectors.py · test_rag.py
+hubspot-app/  HubSpot project (app + webhooks config)
+tests/      offline suite (fake HubSpot, cached CNPJ data, scripted Gemini)
+data/       h1/ (domains, results, hand check) · backtest/ (synthetic demo)
+docs/       hubspot-app.md · hubspot-plataforma-pesquisa.md · lancamento/ (drafts)
 ```
 
 ## License

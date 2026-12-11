@@ -1,0 +1,101 @@
+email,dominio,tipo,empresa_amostra,cnpj,veredito,como_conferi,nota
+adm.mainardi@hotmail.com,hotmail.com,provedor_generico,Mainardi Representações,,sem_resposta,,esperado: provedor/pessoal
+contato@tnah.com.br,tnah.com.br,email_diferente_do_site,Tnah,09.205.735/0001-26,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+lead010.teste@hotmail.com,hotmail.com,pessoal_ficticio,,,sem_resposta,,esperado: provedor/pessoal
+vendas@mssilos.com.br,mssilos.com.br,pme_site_proprio,MS Silos,,sem_resposta,,nao_conferido
+comercial@neweletric.eng.br,neweletric.eng.br,pme_site_proprio,New Eletric,,sem_resposta,,nao_conferido
+mkt4@bellinzoni.net,bellinzoni.net,pme_site_proprio,Bellinzoni Brasil,,sem_resposta,,nao_conferido
+contato@avplas.com,avplas.com,email_diferente_do_site,AVPlas Embalagens,34.890.357/0001-04,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+lead004.teste@yahoo.com.br,yahoo.com.br,pessoal_ficticio,,,sem_resposta,,esperado: provedor/pessoal
+contato@lopescastelo.adv.br,lopescastelo.adv.br,pme_site_proprio,Lopes & Castelo Sociedade de Advogados,,sem_resposta,,nao_conferido
+comercial@ftz.com.br,ftz.com.br,media,Futurize Máquinas,06.256.066/0001-23,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,e-mail na Receita + registro.br; site da marca em futurize.ind.br
+krunn@krunn.com.br,krunn.com.br,email_diferente_do_site,Krunn Válvulas,10.795.632/0001-42,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+marketing@consistem.com.br,consistem.com.br,media,Consistem Sistemas,79.500.385/0001-06,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+maxloader@maxloader.com.br,maxloader.com.br,pme_site_proprio,MaxLoader,,sem_resposta,,nao_conferido
+comercial@glixquimica.com.br,glixquimica.com.br,pme_site_proprio,Glix Química,05.603.999/0001-87,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+vendas@osmaqtextil.com.br,osmaqtextil.com.br,email_diferente_do_site,Osmaq Têxtil,14.229.393/0001-14,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+atendimento@bralimpia.com.br,bralimpia.com.br,pme_site_proprio,Bralimpia Equipamentos,03.626.459/0001-93,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+industriaflecha@gmail.com,gmail.com,provedor_generico,Indústria Flecha (Flecha Têxtil),,sem_resposta,,esperado: provedor/pessoal
+contato@galileu.ind.br,galileu.ind.br,pme_site_proprio,Galileu Tecnologia,07.552.358/0001-76,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+hidraultec@hidraultec.com.br,hidraultec.com.br,pme_site_proprio,Hidraultec,04.800.737/0001-40,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+comercial@phdengenharia.eng.br,phdengenharia.eng.br,pme_site_proprio,PHD Engenharia,,sem_resposta,,nao_conferido
+vendas@metalsete.com.br,metalsete.com.br,pme_site_proprio,Metalsete,02.241.027/0001-00,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+contato@anin.ind.br,anin.ind.br,media,Anin Papéis Especiais,39.285.002/0001-00,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+vendas@sanchesrodos.com.br,sanchesrodos.com.br,pme_site_proprio,Sanches Rodos de Alumínio,08.170.684/0001-81,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+dmqenfesto@gmail.com,gmail.com,provedor_generico,DMQ Enfesto Industrial,,sem_resposta,,esperado: provedor/pessoal
+gerencia.adm@eclipsesul.com.br,eclipsesul.com.br,email_diferente_do_site,Ecco Cleaner,15.227.316/0001-98,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,"ambiguo: CNPJ do dono do domínio do e-mail (Eclipse Sul); o site da marca Ecco Cleaner está em nome de pessoa física (CPF). Na leitura estrita, errado"
+uniferro@uniferro.com.br,uniferro.com.br,pme_site_proprio,Uniferro,61.191.292/0001-81,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+cortesa@cortesa.com.br,cortesa.com.br,media,Metalúrgica Cortesa,76.673.151/0001-72,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+eclipse.brasil@terra.com.br,terra.com.br,provedor_generico,Eclipse Brasil Importação e Comércio,,sem_resposta,,esperado: provedor/pessoal
+mkt@topindustria.com.br,topindustria.com.br,email_diferente_do_site,ICLA,03.952.218/0001-34,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,"ambiguo: CNPJ do dono do domínio do e-mail (Top Indústria, Guarulhos); o catálogo lista a marca ICLA, que é outro CNPJ (ICLA S.A., Guarulhos). Na leitura estrita, errado"
+lead005.teste@gmail.com,gmail.com,pessoal_ficticio,,,sem_resposta,,esperado: provedor/pessoal
+comercial@dallabona.com.br,dallabona.com.br,pme_site_proprio,Dallabona Máquinas,76.559.152/0001-90,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+tecbril@tecbril.ind.br,tecbril.ind.br,pme_site_proprio,Tecbril Tintas,93.293.736/0001-86,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+comercial@cmcomandos.com.br,cmcomandos.com.br,pme_site_proprio,CM Comandos Lineares,52.898.194/0001-98,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+contato@saframax.com,saframax.com,pme_site_proprio,Saframax,,sem_resposta,,nao_conferido
+marispan@marispan.com.br,marispan.com.br,pme_site_proprio,Marispan,45.299.583/0001-31,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+lead009.teste@gmail.com,gmail.com,pessoal_ficticio,,,sem_resposta,,esperado: provedor/pessoal
+vendas@gaidzinski.com.br,gaidzinski.com.br,pme_site_proprio,Gaidzinski Máquinas,78.324.514/0001-90,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+lead002.teste@hotmail.com,hotmail.com,pessoal_ficticio,,,sem_resposta,,esperado: provedor/pessoal
+vendas@tecnol.com.br,tecnol.com.br,pme_site_proprio,Tecnol Sistemas Lineares,,sem_resposta,,nao_conferido
+tormena.textil@outlook.com.br,outlook.com.br,provedor_generico,Tormena Têxtil (T Têxtil Representações),,sem_resposta,,esperado: provedor/pessoal
+contato@anysorting.com.br,anysorting.com.br,email_diferente_do_site,Anysorting (Anysort Brasil),,sem_resposta,,"media_provavel_certo: Jiexun Optoelectronic (Brasil), titular do domínio; Anysort é marca do grupo (não verificado)"
+atendimento.comercial@siltomac.com.br,siltomac.com.br,pme_site_proprio,Siltomac,48.526.818/0001-79,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+tecnoserra@terra.com.br,terra.com.br,provedor_generico,Tecnoserra,,sem_resposta,,esperado: provedor/pessoal
+contato@haramaq.com.br,haramaq.com.br,pme_site_proprio,Haramaq,05.113.116/0001-50,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+texbi.br@gmail.com,gmail.com,provedor_generico,TexBi,,sem_resposta,,esperado: provedor/pessoal
+contato@rotoplast.com.br,rotoplast.com.br,media,Rotoplast,09.176.237/0001-00,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+comercial@agrossdobrasil.com.br,agrossdobrasil.com.br,pme_site_proprio,Agross do Brasil,03.700.219/0001-91,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+contato@drausuisse.com.br,drausuisse.com.br,media,Drausuisse,31.180.635/0001-41,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+vendas4@slim3d.com.br,slim3d.com.br,pme_site_proprio,Slim 3D,33.858.026/0001-24,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+vendas@carpan.com.br,carpan.com.br,pme_site_proprio,Carpan,87.273.694/0001-19,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+comercial@kmsistemas.com.br,kmsistemas.com.br,pme_site_proprio,KM Sistemas,,sem_resposta,,nao_conferido
+horbach@horbach.com.br,horbach.com.br,pme_site_proprio,Horbach,90.804.378/0001-30,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+contato@worldjetbr.com,worldjetbr.com,pme_site_proprio,World Jet do Brasil,,sem_resposta,,nao_conferido
+contato@zouil.com.br,zouil.com.br,email_diferente_do_site,Zouil Têxtil,,sem_resposta,,nao_conferido
+lead003.teste@gmail.com,gmail.com,pessoal_ficticio,,,sem_resposta,,esperado: provedor/pessoal
+contato@biomaxx.ind.br,biomaxx.ind.br,pme_site_proprio,Biomaxx,,sem_resposta,,nao_conferido
+treinamentosastem@gmail.com,gmail.com,provedor_generico,Grupo Astem,,sem_resposta,,esperado: provedor/pessoal
+comercial@lidear.com.br,lidear.com.br,pme_site_proprio,Lidear,91.120.907/0001-40,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+hanashiro@hanashiro.com.br,hanashiro.com.br,pme_site_proprio,Hanashiro Máquinas Agrícolas,00.507.061/0001-40,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+mca@mca.srv.br,mca.srv.br,pme_site_proprio,MCA Auditoria e Gerenciamento,05.451.102/0001-47,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+vendas@ecotag.me,ecotag.me,pme_site_proprio,Ecotag,,sem_resposta,,nao_conferido
+vendas@alllubrificantes.com.br,alllubrificantes.com.br,pme_site_proprio,All Lubrificantes,07.371.304/0001-04,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+comercialcleobem.maquinas@gmail.com,gmail.com,provedor_generico,Cleobem Máquinas,,sem_resposta,,esperado: provedor/pessoal
+comercial@industriasbecker.com.br,industriasbecker.com.br,pme_site_proprio,Indústrias Becker,02.216.104/0001-63,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+transfortech@transfortech.com.br,transfortech.com.br,pme_site_proprio,Transfortech Engenharia,04.419.796/0001-72,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+comercial02@grifit.com.br,grifit.com.br,email_diferente_do_site,Benefit Dispensers (Grupo Grifit),,sem_resposta,,nao_conferido
+lead007.teste@hotmail.com,hotmail.com,pessoal_ficticio,,,sem_resposta,,esperado: provedor/pessoal
+vendas.dantextil@gmail.com,gmail.com,provedor_generico,Dantextil Comércio e Importação,,sem_resposta,,esperado: provedor/pessoal
+comercial@eorganiza.com.br,eorganiza.com.br,email_diferente_do_site,Organiza Têxtil,00.741.668/0001-90,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,registro.br de eorganiza.com.br e de organizatextil.com.br apontam o mesmo CNPJ
+obrsc@obr.com.br,obr.com.br,media,OBR Equipamentos Industriais,04.444.171/0001-60,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+lead001.teste@gmail.com,gmail.com,pessoal_ficticio,,,sem_resposta,,esperado: provedor/pessoal
+lead006.teste@outlook.com,outlook.com,pessoal_ficticio,,,sem_resposta,,esperado: provedor/pessoal
+lead008.teste@uol.com.br,uol.com.br,pessoal_ficticio,,,sem_resposta,,esperado: provedor/pessoal
+comercial@promarking.com.br,promarking.com.br,pme_site_proprio,Pro Marking,11.501.312/0001-03,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+mundodasagulhas@gmail.com,gmail.com,provedor_generico,Mundo das Agulhas,,sem_resposta,,esperado: provedor/pessoal
+vendas@mekalquimica.com.br,mekalquimica.com.br,email_diferente_do_site,Mekal Química,91.007.609/0001-48,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+contato@liderrolamentos.com.br,liderrolamentos.com.br,pme_site_proprio,Líder Rolamentos,09.219.852/0001-49,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+falecom@planticenter.com.br,planticenter.com.br,pme_site_proprio,Planti Center,,sem_resposta,,"media_nao_conferido: Benjamin Dalla Rosa Ltda, titular do domínio"
+global@globalspindle.com.br,globalspindle.com.br,pme_site_proprio,Global Spindle,,sem_resposta,,nao_conferido
+atendimento@maqport.com.br,maqport.com.br,pme_site_proprio,Maqport,,sem_resposta,,nao_conferido
+atendimento@alternativamt.com.br,alternativamt.com.br,pme_site_proprio,Alternativa MT,14.302.135/0001-16,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+hikemaq@gmail.com,gmail.com,provedor_generico,Hikemaq Máquinas e Equipamentos (Tecmec),,sem_resposta,,esperado: provedor/pessoal
+contato@palinialves.com.br,palinialves.com.br,media,Palini & Alves,49.393.549/0001-82,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+emt@emt.ind.br,emt.ind.br,pme_site_proprio,EMT Engineering,00.068.691/0001-65,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+vendas@ibram.ind.br,ibram.ind.br,pme_site_proprio,Ibram – Indústria Brasileira de Máquinas,47.665.559/0001-02,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+marketing@superprobettanin.com.br,superprobettanin.com.br,media,SuperPro Bettanin,89.724.447/0001-17,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,marca SuperPro da Bettanin S.A.
+contato@isotron.com.br,isotron.com.br,media,Isotron,01.409.892/0001-41,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+guaranimaq@gmail.com,gmail.com,provedor_generico,Guaranimáquinas Multimarcas,,sem_resposta,,esperado: provedor/pessoal
+orcamento@reframax.com.br,reframax.com.br,pme_site_proprio,Reframax,,sem_resposta,,nao_conferido
+contato@tmmaquinas.com.br,tmmaquinas.com.br,media,TM Máquinas,10.394.100/0001-01,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+carropel@carropel.com.br,carropel.com.br,pme_site_proprio,Carropel Carrocerias,73.554.537/0001-77,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+macitex@macitex.com.br,macitex.com.br,pme_site_proprio,Macitex,,sem_resposta,,nao_conferido
+delu@delu.com.br,delu.com.br,media,Delu Cabos de Aço,08.266.871/0001-63,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+contato@plastiweber.com.br,plastiweber.com.br,pme_site_proprio,Plastiweber,03.682.759/0002-70,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,filial 0002; registrant do domínio do site e do e-mail
+poros@porosconstrutora.com.br,porosconstrutora.com.br,media,Poros Construtora,,sem_resposta,,nao_conferido
+comercial@seyconel.com.br,seyconel.com.br,media,Seyconel Automação Industrial,02.640.010/0001-17,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+vendas@busa.com.br,busa.com.br,media,Busa,,sem_resposta,,nao_conferido
+comercial@limber.com.br,limber.com.br,pme_site_proprio,Limber Importação e Exportação,18.822.877/0001-23,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+contato@zaamp.com.br,zaamp.com.br,email_diferente_do_site,Zaamp,30.249.463/0001-52,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,
+contato@cemag.com.br,cemag.com.br,pme_site_proprio,Cemag – Ceará Máquinas Agrícolas,07.844.087/0001-22,certo,Receita (razão/fantasia) x nome da empresa na fonte + trecho/URL da prova; registro.br do site quando o e-mail é de outro domínio,

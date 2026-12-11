@@ -1,344 +1,321 @@
 """
-LangChain ReAct agent for lead enrichment.
+Lead enrichment agent: Gemini with native function calling over three tools.
 
-Tools:
-  1. rag_tool       — queries pgvector for semantically similar ideal customer profiles
-  2. calculator_tool — deterministic scoring function (never delegated to the LLM)
+  identificar_empresa → cnpj.find(): CNPJ with proof + public Receita record
+  comparar_icp        → RAG over the tenant's ICP documents (pgvector or lexical)
+  calcular_score      → scoring.score(): the only source of the number and the tier
 
-The agent follows the ReAct loop:
-  Thought → Action (rag_tool) → Observation → Thought → Action (calculator_tool) → Final Answer
+The model plans the calls and explains the result in pt-BR; every fact and the score come
+from the tools, which take no arguments, so the model can't feed them invented values.
+
+Cost guards: pinned model, MAX_ITERATIONS, and a per-tenant daily budget checked before
+every call. When the budget is spent, the API fails (e.g. 402 without credits) or the
+caller asks for `use_llm=False` (backtest), the same tools run in a fixed order and the
+template reason is used: same score, no LLM.
+
+Privacy: the model receives the e-mail domain and public company data, never the contact's
+name or full e-mail. The partner check (QSA) runs locally.
 """
 
 import json
 import os
 import re
+import time
 from typing import Any
 
 import numpy as np
-from google import genai as google_genai
-from langchain.agents import AgentExecutor, create_react_agent
-from langchain.tools import tool
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_core.prompts import PromptTemplate
 
-import db
+import cnpj
+import scoring
 
-# ── Environment ────────────────────────────────────────────────────────────────
+# Pinned on purpose: an alias like "-latest" can be redirected to a pricier or different
+# model without notice. A mismatch with response.model_version is logged.
+CHAT_MODEL = os.environ.get("GEMINI_CHAT_MODEL", "gemini-2.5-flash-lite")
+EMBEDDING_MODEL = "gemini-embedding-001"
+EMBEDDING_DIM = 1024
+MAX_ITERATIONS = 4
+MAX_OUTPUT_TOKENS = 300
+# USD per 1M tokens (input, output). Re-check https://ai.google.dev/gemini-api/docs/pricing
+PRICES = {"gemini-2.5-flash-lite": (0.10, 0.40), "gemini-3.5-flash-lite": (0.25, 1.50)}
+RAG_BACKEND = os.environ.get("RAG_BACKEND", "lexical")  # "pgvector" once ICP embeddings exist
+TOP_K = 3
 
-GEMINI_API_KEY     = os.environ["GEMINI_API_KEY"]
-EMBEDDING_MODEL    = "gemini-embedding-001"
-EMBEDDING_DIM      = 1024
-CHAT_MODEL         = "gemini-2.5-flash"
-TOP_K              = 3
+SYSTEM_PROMPT = """\
+Você é o Sentinel, um analista de pré-vendas B2B no Brasil. Para cada lead, use as ferramentas:
+1. identificar_empresa: descobre o CNPJ pelo domínio do e-mail, com prova, e traz os dados públicos da Receita.
+2. comparar_icp: compara a atividade da empresa com o perfil de cliente ideal (ICP) deste cliente.
+3. calcular_score: calcula score e tier. Nunca invente o número; ele vem só desta ferramenta.
+Se a empresa não foi identificada ou não está ATIVA, pode pular comparar_icp, mas sempre chame calcular_score.
+Depois responda em português do Brasil, em no máximo 2 frases curtas, o que o vendedor precisa saber:
+por que este lead merece (ou não) atenção agora. Use só fatos das ferramentas. Não repita o score nem o tier,
+não cite o CNPJ (ele é anexado depois) e não use markdown."""
+
+TOOL_DESCRIPTIONS = {
+    "identificar_empresa": "Acha o CNPJ do lead pelo domínio do e-mail (registro.br, site, e-mail na Receita, "
+                           "campo do formulário) e retorna os dados públicos da Receita e a prova.",
+    "comparar_icp": "Busca os perfis do ICP do cliente mais parecidos com a atividade da empresa (RAG).",
+    "calcular_score": "Calcula score 0-100, tier (HOT/WARM/COLD) e os fatores a favor e contra. Determinístico.",
+}
+
+
+class BudgetExceeded(Exception):
+    pass
+
+
+# Circuit breaker: after a billing or rate-limit error (402, 429, RESOURCE_EXHAUSTED) the
+# worker stops calling Gemini for a while instead of paying a failed round-trip per lead.
+LLM_PAUSE_SECONDS = 600
+_llm_paused_until = 0.0
+
+
+def _llm_paused() -> bool:
+    return time.monotonic() < _llm_paused_until
+
+
+def _pause_llm_if_exhausted(exc: Exception) -> None:
+    global _llm_paused_until
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code in (402, 429) or getattr(exc, "status", None) == "RESOURCE_EXHAUSTED":
+        _llm_paused_until = time.monotonic() + LLM_PAUSE_SECONDS
+        print(f"LLM paused for {LLM_PAUSE_SECONDS}s after HTTP {code}")
+
+
+class MemoryBudget:
+    """In-process budget for scripts (backtest, tests). The worker uses db.DbBudget."""
+
+    def __init__(self, limit_usd: float = 0.05):
+        self.limit, self.spent, self.calls = limit_usd, 0.0, 0
+
+    def allows(self) -> bool:
+        return self.spent < self.limit
+
+    def record(self, input_tokens: int, output_tokens: int, cost: float) -> None:
+        self.spent += cost
+        self.calls += 1
+
+
+def call_cost(model: str, input_tokens: int, output_tokens: int) -> float:
+    price_in, price_out = PRICES.get(model, max(PRICES.values()))
+    return (input_tokens * price_in + output_tokens * price_out) / 1_000_000
+
 
 def _to_similarity(distance: float) -> float:
     """
-    pgvector's `<=>` returns cosine *distance*; the scoring model expects cosine
-    *similarity* (as Pinecone returned). They are inverses: distance = 1 - similarity.
-
-    Skipping this conversion is silent and catastrophic — `_calculate_score` would
-    still get a well-formed float in [0, 1] and simply rank every lead backwards.
+    pgvector's `<=>` returns cosine *distance*; the score expects cosine *similarity*.
+    Skipping this is silent and catastrophic: every value stays a well-formed float in
+    [0, 1] and the ranking simply inverts. scripts/test_rag.py pins baselines to catch it.
     """
     return max(0.0, min(1.0 - distance, 1.0))
 
 
-# ── Tool 1: RAG Tool ─────────────────────────────────────────────────────────
+def pgvector_search(query: str, tenant_id: int, k: int = TOP_K) -> list[dict]:
+    from google import genai
+    from google.genai import types
 
-@tool
-def rag_tool(query: str) -> str:
-    """
-    Searches the knowledge base of ideal customer profiles for the most
-    semantically similar entries given the lead's attributes.
+    import db
 
-    Input: a natural language query describing the lead (sector, size, budget, buyer type).
-    Output: top-3 matching profiles with similarity scores and text snippets.
-
-    Use this tool FIRST before the calculator_tool.
-    """
-    # Embed the query using the new google-genai SDK
-    from google.genai import types as _genai_types
-    _client = google_genai.Client(api_key=GEMINI_API_KEY)
-    result = _client.models.embed_content(
-        model=EMBEDDING_MODEL,
-        contents=query,
-        config=_genai_types.EmbedContentConfig(
-            task_type="RETRIEVAL_QUERY",
-            output_dimensionality=EMBEDDING_DIM,
-        ),
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    result = client.models.embed_content(
+        model=EMBEDDING_MODEL, contents=query,
+        config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY", output_dimensionality=EMBEDDING_DIM),
     )
-    query_vector = np.array(result.embeddings[0].values, dtype=np.float32)
-
-    matches = db.conn().execute(
-        """
-        SELECT id, text, category, embedding <=> %s AS distance
-        FROM profiles ORDER BY distance LIMIT %s
-        """,
-        (query_vector, TOP_K),
+    vector = np.array(result.embeddings[0].values, dtype=np.float32)
+    rows = db.conn().execute(
+        "SELECT id, text, category, embedding <=> %s AS distance FROM profiles "
+        "WHERE tenant_id = %s AND embedding IS NOT NULL ORDER BY distance LIMIT %s",
+        (vector, tenant_id, k),
     ).fetchall()
-
-    if not matches:
-        return "No similar profiles found in the knowledge base."
-
-    # Format output for the agent
-    lines = []
-    for i, match in enumerate(matches):
-        similarity = round(_to_similarity(match["distance"]), 4)
-        category   = match["category"]
-        snippet    = match["text"][:200]
-        lines.append(
-            f"[Result {i+1}] similarity={similarity}, category={category}\n"
-            f"  Snippet: {snippet}"
-        )
-
-    top_similarity = round(_to_similarity(matches[0]["distance"]), 4)
-    top_snippet    = matches[0]["text"][:200]
-    top_category   = matches[0]["category"]
-
-    output = "\n\n".join(lines)
-    output += f"\n\nTOP_SIMILARITY={top_similarity}"
-    output += f"\nTOP_CATEGORY={top_category}"
-    output += f"\nTOP_SNIPPET={top_snippet}"
-    return output
+    categories = {"positive": "positivo", "sector": "positivo"}
+    return [{"id": r["id"], "categoria": categories.get(r["category"], r["category"]), "texto": r["text"],
+             "similaridade": round(_to_similarity(r["distance"]), 4)} for r in rows]
 
 
-# ── Tool 2: Calculator Tool ──────────────────────────────────────────────────
+# ── One run = one lead ────────────────────────────────────────────────────────
 
-def _calculate_score(
-    company_size: int,
-    sector_match: float,
-    budget_signal: str,
-    rag_similarity: float,
-    top_category: str = "unknown",
-) -> dict[str, Any]:
-    """Deterministic scoring function — never call the LLM for this."""
-    # Clamp inputs to valid ranges (defense against LLM passing garbage values)
-    rag_similarity = max(0.0, min(rag_similarity, 1.0))
-    sector_match   = max(0.0, min(sector_match, 1.0))
-    company_size   = max(0, company_size)
+class Run:
+    """Tool state for one lead. Each tool runs once; later calls return the same answer."""
 
-    base         = rag_similarity * 40           # 0–40 pts: profile similarity
-    size_score   = min(company_size / 10, 20)    # 0–20 pts: company size (capped at 200)
-    # Red-flag matches indicate the lead resembles a bad profile — no sector credit.
-    sector_score = 0.0 if top_category == "red_flag" else sector_match * 25  # 0–25 pts
-    budget_map   = {"high": 15, "medium": 10, "low": 5, "unknown": 0}
-    budget_score = budget_map.get(budget_signal.lower(), 0)  # 0–15 pts
+    def __init__(self, lead: dict, icp: dict, icp_docs: list[dict], tenant_id: int = 1,
+                 cache=None, hot_threshold: int | None = None, rag_backend: str = RAG_BACKEND):
+        self.lead, self.icp, self.docs, self.tenant_id = lead, icp, icp_docs, tenant_id
+        self.cache = cache or cnpj.NoCache()
+        self.hot_threshold = hot_threshold
+        self.backend = rag_backend
+        self.found: dict | None = None
+        self.partner: bool | None = None
+        self.matches: list[dict] | None = None
+        self.result: dict | None = None
+        self.calls: list[str] = []
 
-    total = base + size_score + sector_score + budget_score
-    tier  = "VIP" if total >= 75 else ("HOT" if total >= 50 else "COLD")
+    @property
+    def empresa(self) -> dict | None:
+        return (self.found or {}).get("empresa")
 
-    return {
-        "score": round(total, 1),
-        "tier": tier,
-        "breakdown": {
-            "base_score": round(base, 1),
-            "size_score": round(size_score, 1),
-            "sector_score": round(sector_score, 1),
-            "budget_score": budget_score,
-        },
-    }
+    def identificar_empresa(self) -> dict:
+        self.calls.append("identificar_empresa")
+        if self.found is None:
+            self.found = cnpj.find(self.lead.get("contact_email", ""), self.lead.get("cnpj"), cache=self.cache)
+            if self.empresa and self.lead.get("contact_name"):
+                self.partner = cnpj.lead_is_partner(self.found["cnpj"], self.lead["contact_name"])
+        e = self.empresa or {}
+        # Only labels and public registry fields reach the model: no URLs or page snippets
+        # (attacker-controlled text) and, for an MEI, not the razão social (the owner's name).
+        fields = ["nome_fantasia", "situacao", "porte", "cnae", "cnae_descricao", "data_abertura",
+                  "capital_social", "uf", "municipio"] + ([] if e.get("mei") else ["razao_social"])
+        return {
+            "dominio": self.found["dominio"],
+            "email_pessoal": cnpj.is_personal(self.found["dominio"]) if self.found["dominio"] else True,
+            "empresa_identificada": bool(self.empresa),
+            "confianca": self.found["confianca"],
+            "fontes_da_prova": sorted({ev["fonte"] for ev in self.found.get("evidencias") or []}),
+            "empresa": {k: e.get(k) for k in fields} if e else None,
+            "contato_e_socio": self.partner,
+        }
 
+    def comparar_icp(self) -> dict:
+        self.calls.append("comparar_icp")
+        query = scoring.lead_query(self.empresa, self.lead.get("industry") or "")
+        if self.matches is None:
+            if not query:
+                self.matches = []
+            elif self.backend == "pgvector":
+                self.matches = pgvector_search(query, self.tenant_id)
+            else:
+                self.matches = scoring.lexical_search(query, self.docs)
+        return {"consulta": query, "icp": self.icp.get("nome", ""),
+                "resultados": [{**m, "texto": m["texto"][:160]} for m in self.matches]}
 
-@tool
-def calculator_tool(input_json: str) -> str:
-    """
-    Computes a deterministic numeric lead score based on company attributes and RAG results.
+    def calcular_score(self) -> dict:
+        self.calls.append("calcular_score")
+        if self.found is None:
+            self.identificar_empresa()
+        if self.matches is None:
+            self.comparar_icp()
+        if self.result is None:
+            ctx = {
+                "email_domain": self.found["dominio"],
+                "personal": not self.found["dominio"] or cnpj.is_personal(self.found["dominio"]),
+                "cnpj": self.found,
+                "lead_is_partner": self.partner,
+                "numemployees": self.lead.get("numemployees"),
+                "industry": self.lead.get("industry"),
+            }
+            self.result = scoring.score(self.empresa, ctx, self.icp, self.matches or [],
+                                        backend=self.backend, hot_threshold=self.hot_threshold)
+        r = self.result
+        return {"score": r["score"], "tier": r["tier"], "a_favor": r["positivos"], "contra": r["negativos"]}
 
-    Input: JSON string with fields:
-      - company_size (int): number of employees
-      - sector_match (float): RAG similarity score from rag_tool (0.0–1.0)
-      - budget_signal (str): "high" | "medium" | "low" | "unknown"
-      - rag_similarity (float): same as sector_match
-      - top_category (str, optional): category of the top RAG result (e.g. "positive", "sector", "red_flag")
-        Pass the value from TOP_CATEGORY in the rag_tool output. If the top match is "red_flag",
-        no sector credit is awarded — this prevents bad leads from scoring high due to red-flag similarity.
-
-    Output: JSON string with score (float), tier ("VIP"|"HOT"|"COLD"), and breakdown.
-
-    IMPORTANT: Use this tool SECOND, after rag_tool. Do NOT compute the score yourself.
-    """
-    try:
-        # Handle both raw JSON and markdown code-fenced JSON
-        clean = re.sub(r"```(?:json)?|```", "", input_json).strip()
-        data = json.loads(clean)
-    except json.JSONDecodeError as exc:
-        return f"ERROR: Invalid JSON input — {exc}. Expected: {{\"company_size\": int, \"sector_match\": float, \"budget_signal\": str, \"rag_similarity\": float, \"top_category\": str}}"
-
-    try:
-        result = _calculate_score(
-            company_size=int(data["company_size"]),
-            sector_match=float(data["sector_match"]),
-            budget_signal=str(data["budget_signal"]),
-            rag_similarity=float(data["rag_similarity"]),
-            top_category=str(data.get("top_category", "unknown")),
-        )
-    except (KeyError, TypeError, ValueError) as exc:
-        return f"ERROR: {exc}. Required fields: company_size, sector_match, budget_signal, rag_similarity"
-
-    return json.dumps(result)
-
-
-# ── System Prompt ────────────────────────────────────────────────────────────
-
-SYSTEM_PROMPT = """\
-You are a lead scoring agent. Your job is to evaluate a potential customer lead and produce a score and summary.
-
-You have two tools:
-1. rag_tool: searches a knowledge base of ideal customer profiles. Use it first.
-2. calculator_tool: computes a numeric score based on lead data and RAG results. Use it second.
-
-Always use both tools in order. Do not guess the score — use the calculator_tool.
-After using both tools, write a 2-3 sentence summary explaining the score.
-
-When calling calculator_tool, always include "top_category" from the TOP_CATEGORY field of the rag_tool output.
-This is critical for correct scoring — red_flag matches must be flagged so the calculator applies the right penalty.
-
-Return your final answer as JSON:
-{{
-  "score": <float>,
-  "tier": <"VIP"|"HOT"|"COLD">,
-  "summary": <string>,
-  "rag_similarity": <float>,
-  "rag_context_snippet": <string — first 200 chars of top RAG result>
-}}
-
-{tools}
-
-Use the following format:
-
-Question: the lead data you must evaluate
-Thought: you should always think about what to do
-Action: the action to take, should be one of [{tool_names}]
-Action Input: the input to the action
-Observation: the result of the action
-... (this Thought/Action/Action Input/Observation can repeat N times)
-Thought: I now know the final answer
-Final Answer: the final answer to the original input question
-
-Question: {input}
-Thought:{agent_scratchpad}"""
+    def output(self, llm_text: str | None = None) -> dict[str, Any]:
+        if self.result is None:
+            self.calcular_score()
+        r, found, top = self.result, self.found, (self.matches or [None])[0]
+        motivo = r["motivo"]
+        if llm_text:
+            sources = scoring.proof_sources(found) if found.get("cnpj") else []
+            proof = f" CNPJ {cnpj.fmt(found['cnpj'])} confirmado {scoring._join(sources)}." if sources else ""
+            motivo = f"{scoring.headline(r['tier'], r['score'])} {llm_text.strip()}{proof}"
+        return {
+            "score": r["score"],
+            "tier": r["tier"],
+            "summary": motivo[:1000],
+            "fatores": r["fatores"],
+            "cnpj": found.get("cnpj"),
+            "cnpj_fonte": found.get("fonte"),
+            "cnpj_prova": cnpj.proof_text(found),
+            "cnpj_evidencias": found.get("evidencias") or None,
+            "cnpj_confianca": found.get("confianca"),
+            "empresa": found.get("empresa"),
+            "email_domain": found.get("dominio"),
+            "rag_similarity": top["similaridade"] if top else None,
+            "rag_context_snippet": top["texto"][:200] if top else None,
+            "llm_used": bool(llm_text),
+            "tools_called": self.calls,
+        }
 
 
-# ── Agent builder ─────────────────────────────────────────────────────────────
+def _clean_llm_text(text: str) -> str | None:
+    text = re.sub(r"[*_`#]", "", text or "").strip()
+    text = re.sub(r"^(HOT|WARM|COLD|lead (quente|morno|frio))\s*(\(\d+(/100)?\))?[.:\s-]*", "", text, flags=re.I)
+    return text[:500] if len(text) >= 20 else None
 
-def build_agent(verbose: bool = False) -> AgentExecutor:
-    """Build and return the ReAct AgentExecutor."""
-    llm = ChatGoogleGenerativeAI(
-        model=CHAT_MODEL,
-        google_api_key=GEMINI_API_KEY,
+
+def run_agent(run: Run, budget, client=None) -> str | None:
+    """The tool-calling loop. Returns the model's explanation, or None if it gave none."""
+    from google.genai import types
+
+    if client is None:
+        from google import genai
+        client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+
+    tools = {"identificar_empresa": run.identificar_empresa, "comparar_icp": run.comparar_icp,
+             "calcular_score": run.calcular_score}
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM_PROMPT,
+        tools=[types.Tool(function_declarations=[
+            types.FunctionDeclaration(name=name, description=desc) for name, desc in TOOL_DESCRIPTIONS.items()
+        ])],
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         temperature=0,
+        max_output_tokens=MAX_OUTPUT_TOKENS,
     )
+    domain = cnpj.email_domain(run.lead.get("contact_email", "")) or "(sem e-mail)"
+    prompt = f"Novo lead. Domínio do e-mail: {domain}. CNPJ informado: {'sim' if run.lead.get('cnpj') else 'não'}."
+    contents: list = [types.Content(role="user", parts=[types.Part.from_text(text=prompt)])]
 
-    tools = [rag_tool, calculator_tool]
+    for _ in range(MAX_ITERATIONS):
+        if not budget.allows():
+            raise BudgetExceeded("daily LLM budget reached")
+        response = client.models.generate_content(model=CHAT_MODEL, contents=contents, config=config)
+        usage = response.usage_metadata
+        tokens_in = getattr(usage, "prompt_token_count", 0) or 0
+        tokens_out = getattr(usage, "candidates_token_count", 0) or 0
+        budget.record(tokens_in, tokens_out, call_cost(CHAT_MODEL, tokens_in, tokens_out))
+        served = getattr(response, "model_version", None)
+        if served and not str(served).startswith(CHAT_MODEL):
+            print(f"WARN: asked for {CHAT_MODEL}, served by {served}")
 
-    prompt = PromptTemplate.from_template(SYSTEM_PROMPT)
+        calls = response.function_calls or []
+        if not calls:
+            return _clean_llm_text(response.text or "")
+        contents.append(response.candidates[0].content)
+        parts = []
+        for call in calls:
+            fn = tools.get(call.name)
+            result = fn() if fn else {"erro": f"ferramenta desconhecida: {call.name}"}
+            parts.append(types.Part.from_function_response(name=call.name, response={"resultado": result}))
+        contents.append(types.Content(role="user", parts=parts))
+    return None  # iteration cap hit: the deterministic reason is used
 
-    agent = create_react_agent(llm=llm, tools=tools, prompt=prompt)
 
-    return AgentExecutor(
-        agent=agent,
-        tools=tools,
-        verbose=verbose,
-        max_iterations=6,
-        handle_parsing_errors=True,
-        return_intermediate_steps=True,
-    )
-
-
-# ── Public API ────────────────────────────────────────────────────────────────
-
-def enrich_lead(lead: dict[str, Any], verbose: bool = False) -> dict[str, Any]:
+def enrich_lead(lead: dict, icp: dict | None = None, icp_docs: list[dict] | None = None,
+                tenant_id: int = 1, cache=None, budget=None, use_llm: bool = True,
+                hot_threshold: int | None = None, client=None, rag_backend: str = RAG_BACKEND) -> dict:
     """
-    Run the ReAct agent on a lead dict and return the enriched result.
-
-    Args:
-        lead: dict with keys company_name, sector, company_size, budget_signal, contact_email
-        verbose: if True, prints the full agent trace
-
-    Returns:
-        dict with score, tier, summary, rag_similarity, rag_context_snippet
+    lead: contact_email (required), optional cnpj, contact_name, numemployees, industry.
+    Returns score, tier, summary (pt-BR reason), CNPJ and proof, Receita data, factors.
     """
-    query = (
-        f"Lead to evaluate:\n"
-        f"  Company: {lead['company_name']}\n"
-        f"  Sector: {lead['sector']}\n"
-        f"  Employees: {lead['company_size']}\n"
-        f"  Budget signal: {lead['budget_signal']}\n"
-        f"  Contact: {lead['contact_email']}\n\n"
-        f"Evaluate this lead using rag_tool then calculator_tool."
-    )
-
-    executor = build_agent(verbose=verbose)
-    result   = executor.invoke({"input": query})
-    output   = result.get("output", "")
-    steps    = result.get("intermediate_steps", [])
-
-    # Verify both tools were called (defense against prompt injection)
-    tools_called = {step[0].tool for step in steps}
-    if not {"rag_tool", "calculator_tool"}.issubset(tools_called):
-        raise ValueError(
-            f"Agent skipped required tools. Called: {tools_called}. "
-            f"Both rag_tool and calculator_tool are required."
-        )
-
-    # Extract the last successful calculator_tool result for score verification
-    calc_output = None
-    for step in reversed(steps):
-        if step[0].tool == "calculator_tool" and not step[1].startswith("ERROR"):
-            try:
-                calc_output = json.loads(step[1])
-            except json.JSONDecodeError:
-                pass
-            break
-
-    if calc_output is None:
-        raise ValueError("calculator_tool did not produce a valid score")
-
-    # Extract JSON from Final Answer — handle markdown fences
-    json_str = re.sub(r"```(?:json)?|```", "", output).strip()
-
-    parsed = _extract_json(json_str)
-    if parsed is None:
-        raise ValueError(f"Agent did not return valid JSON.\nRaw output:\n{output}")
-
-    # Cross-validate: final score must match calculator_tool output.
-    # If the LLM fabricated a different score, trust the calculator.
-    expected_score = calc_output.get("score")
-    actual_score   = parsed.get("score")
-    if (
-        isinstance(expected_score, (int, float))
-        and isinstance(actual_score, (int, float))
-        and abs(expected_score - actual_score) > 0.1
-    ):
-        print(
-            f"WARN: Score mismatch — calculator={expected_score}, "
-            f"agent_output={actual_score}. Using calculator score."
-        )
-        parsed["score"] = expected_score
-        parsed["tier"]  = calc_output.get("tier", parsed.get("tier"))
-
-    return parsed
-
-
-def _extract_json(text: str) -> dict | None:
-    """Extract a JSON object from text. Tries direct parse, then scans for braces."""
-    # Try direct parse first (cleanest case)
-    try:
-        parsed = json.loads(text)
-        if isinstance(parsed, dict):
-            return parsed
-    except json.JSONDecodeError:
-        pass
-
-    # Fallback: find JSON object using raw_decode from last { backwards
-    # This handles preamble text like "Here is the result:" before the JSON
-    decoder = json.JSONDecoder()
-    brace_positions = [i for i, c in enumerate(text) if c == "{"]
-    for pos in reversed(brace_positions):
+    icp = icp or scoring.DEFAULT_ICP
+    run = Run(lead, icp, icp_docs if icp_docs is not None else icp.get("perfis", []), tenant_id,
+              cache, hot_threshold, rag_backend)
+    text = None
+    if use_llm and os.environ.get("GEMINI_API_KEY") and not _llm_paused():
         try:
-            obj, _ = decoder.raw_decode(text, pos)
-            if isinstance(obj, dict):
-                return obj
-        except json.JSONDecodeError:
-            continue
+            text = run_agent(run, budget or MemoryBudget(), client)
+        except BudgetExceeded:
+            print(f"LLM budget reached for tenant {tenant_id}: deterministic reason")
+        except Exception as exc:  # 402 without credits, 429, 5xx, network: the score must still come out
+            print(f"WARN: agent failed ({type(exc).__name__}: {str(exc)[:160]}); deterministic reason")
+            _pause_llm_if_exhausted(exc)
+    if run.result is None:  # deterministic path: same tools, fixed order
+        run.identificar_empresa()
+        run.comparar_icp()
+        run.calcular_score()
+    return run.output(text)
 
-    return None
+
+if __name__ == "__main__":
+    import sys
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    out = enrich_lead({"contact_email": args[0], "cnpj": args[1] if len(args) > 1 else None},
+                      use_llm="--llm" in sys.argv)
+    print(json.dumps({k: v for k, v in out.items() if k != "empresa"}, ensure_ascii=False, indent=2))

@@ -1,114 +1,77 @@
 # Projeto Sentinel: Claude Reference
 
-Event-driven lead enrichment pipeline, cloud-free branch (`postgres`). Portfolio piece, defensible in a
-technical interview. `main` holds the AWS serverless version (SAM + Lambda + SQS + DynamoDB); this
-branch runs the same pipeline on Postgres + pgvector with Docker Compose. `PRD.md` still describes
-the AWS design.
+B2B lead scoring app for HubSpot Starter in Brazil, cloud-free branch line (`postgres` →
+`foco-original/app-hubspot`). Finds the CNPJ from the e-mail domain with proof, scores on public
+Receita data vs the tenant's ICP, writes score/tier/reason (pt-BR) back, creates a task for HOT
+leads. `main` holds the old AWS serverless version; `PRD.md` describes that original design.
+Roadmap and market research: `~/ALLPROJECTS/_analises/sentinel.md`.
 
 ## Stack
 
 | Layer | Technology |
 |---|---|
-| API | Python 3.12, FastAPI (`POST /leads`, `POST /hubspot/webhook`) |
-| Worker | Python 3.12, LangChain ReAct agent + CRM sync + HubSpot poller |
-| Queue | Postgres table `jobs`, `FOR UPDATE SKIP LOCKED` + `LISTEN/NOTIFY` |
-| Outbox | trigger `leads_crm_sync` (replaces DynamoDB Streams) |
-| Vector DB | pgvector, table `profiles`, HNSW cosine |
-| Storage | Postgres table `leads` |
-| Analytics | view `lead_analytics` (replaces BigQuery) |
-| LLM | Gemini 2.5 Flash (`gemini-2.5-flash`) |
-| Embeddings | `gemini-embedding-001` (1024 dims) |
-| CRM | HubSpot (free tier) |
-| Runtime | Docker Compose (`db`, `api`, `worker`) |
-| CI | GitHub Actions: smoke test on every push, Gemini tests on manual dispatch |
+| API | Python 3.12, FastAPI (`/leads`, `/hubspot/install`, `/hubspot/oauth/callback`, `/hubspot/webhook`, `/hubspot/disconnect`, `/tenants/{hub}/usage`) |
+| Worker | jobs `install`, `enrich`, `crm_sync`, `hot_task` + per-tenant HubSpot poller + uninstall journal reader (60 s) |
+| Agent | google-genai native function calling, `gemini-2.5-flash-lite` pinned, ≤4 iterations |
+| CNPJ | registro.br RDAP, site scrape, BrasilAPI → ReceitaWS, CNPJá open (e-mails) |
+| RAG | lexical TF-IDF (default, offline) or pgvector (`RAG_BACKEND=pgvector`, needs embeddings) |
+| Queue | Postgres `jobs`, `FOR UPDATE SKIP LOCKED` + `LISTEN/NOTIFY`, unique `(topic, dedup_key)` |
+| Tenancy | `tenants` (hub_id, Fernet-encrypted tokens, ICP jsonb, quotas, LLM budget), `tenant_id` everywhere |
+| HubSpot | OAuth app, project format `2026.09` (`hubspot-app/`), date-versioned REST `/2026-09/` |
+| Runtime | Docker Compose (`db`, `api`, `worker`; `docker-compose.fake.yml` adds `fake-hubspot`) |
 
-## Architecture
+## Flow
 
 ```
-HubSpot (private app)
- ├─ webhook contact.creation ─► api POST /hubspot/webhook (auth = HMAC-SHA256 v3) ─┐
- └─ worker poller (15 min, HUBSPOT_POLL_ENABLED=false by default) ──────────────────┤
-                                                                                    ├─► jobs(topic=enrich)
-POST /leads (x-api-key, DAILY_LEAD_QUOTA) ─► api ───────────────────────────────────┘
-                                                        │ pg_notify('jobs') wakes the worker
-worker: claim enrich ─► agent.enrich_lead
-         ├─ rag_tool: pgvector `embedding <=> q` over profiles
-         ├─ calculator_tool: deterministic scoring
-         └─► upsert leads ──trigger (same txn)──► jobs(topic=crm_sync)   [only if hubspot_contact_id]
-worker: claim crm_sync (batch 10) ─► HubSpot contact sentinel_* properties
-leads ─► view lead_analytics ─► Looker Studio / Metabase (native Postgres connector)
+webhook (portalId) / poller / POST /leads ─► db.enqueue_leads (dedup + daily/monthly quota) ─► jobs(enrich)
+worker enrich ─► agent.enrich_lead
+   identificar_empresa → cnpj.find → Receita record (no QSA stored)
+   comparar_icp        → scoring.lexical_search | agent.pgvector_search
+   calcular_score      → scoring.score (deterministic; LLM only writes the explanation)
+ ─► upsert leads ─trigger─► jobs(crm_sync) [+ jobs(hot_task) if HOT, dedup per contact]
+crm_sync ─► sentinel_score, _tier, _motivo, _cnpj, _cnpj_fonte, _scored_at
 ```
 
-## Queue semantics (`app/db.py`)
-
-| SQS concept | Here |
-|---|---|
-| visibility timeout | `claim()` pushes `available_at` forward `VISIBILITY_TIMEOUT` (300s); no open txn |
-| delete on success | `ack()` sets `status='done'` (kept: the daily quota counts them) |
-| retry + backoff | `fail()`: `available_at = now() + 30·2^attempts` |
-| DLQ | `status='dead'` after `MAX_ATTEMPTS` (3) |
-
-## Environment Variables (`.env`, template in `.env.example`)
+## Environment (`.env`, template `.env.example`)
 
 | Var | Purpose |
 |---|---|
-| `GEMINI_API_KEY` | LLM + embeddings (worker, scripts) |
-| `API_KEY` | `x-api-key` for `POST /leads`; empty = endpoint rejects everything |
-| `DAILY_LEAD_QUOTA` | enrich jobs per 24h before `/leads` returns 429 (default 100) |
-| `HUBSPOT_ACCESS_TOKEN` / `HUBSPOT_CLIENT_SECRET` | CRM read/write, webhook HMAC |
-| `HUBSPOT_POLL_ENABLED` / `HUBSPOT_POLL_MINUTES` | scheduled reconciliation |
-| `WEBHOOK_URL` | only if a proxy changes the URL HubSpot signed |
-| `DATABASE_URL` | compose sets it for containers; `.env` value is for host scripts |
-| `DB_PORT` / `API_PORT` | host ports (default 5432 / 8000) |
+| `GEMINI_API_KEY`, `GEMINI_CHAT_MODEL`, `USE_LLM`, `LLM_DAILY_BUDGET_USD` | agent; without key/credit the deterministic reason is used |
+| `RAG_BACKEND` | `lexical` (default) or `pgvector` |
+| `API_KEY` | `/leads`, `/hubspot/disconnect`, `/tenants/*`; empty = reject all |
+| `HUBSPOT_CLIENT_ID` / `_SECRET` / `_REDIRECT_URI` | OAuth + webhook HMAC (secret) |
+| `TOKEN_ENCRYPTION_KEY` | Fernet key for tokens at rest; missing = fail closed |
+| `HUBSPOT_API_BASE`, `HUBSPOT_AUTHORIZE_URL` | point at the fake server in tests |
+| `HUBSPOT_POLL_ENABLED` (default true) / `_MINUTES`, `WEBHOOK_URL` | poller (also scores quota-deferred leads), proxy URL for HMAC |
+| `CNPJ_OFFLINE=1` | cache only, no network (tests, backtest `--offline`) |
 
-## Key Files
-
-| File | Purpose |
-|---|---|
-| `app/schema.sql` | tables, queue, outbox trigger, analytics view (idempotent, runs on first `up`) |
-| `app/db.py` | connection, `enqueue/claim/ack/fail`, `upsert_lead` |
-| `app/api.py` | FastAPI: lead validation, quota, HubSpot webhook |
-| `app/worker.py` | enrich, crm_sync, poller, LISTEN loop |
-| `app/agent.py` | LangChain ReAct agent (rag_tool + calculator_tool) |
-| `app/hubspot.py` | HubSpot auth, contact→lead mapping, write-back |
-| `scripts/seed_vectors.py` | seeds 18 profile docs into `profiles` (upsert, re-runnable) |
-| `scripts/test_rag.py` | RAG suite pinned to the Pinecone baselines |
-| `scripts/setup_hubspot_properties.py` | creates the 4 `sentinel_*` custom properties |
-
-## Common Tasks
+## Common tasks
 
 | Task | Command |
 |---|---|
 | Start | `docker compose up -d --build` |
-| Seed vectors | `docker compose run --rm worker python scripts/seed_vectors.py` |
-| Test RAG | `docker compose run --rm worker python scripts/test_rag.py` |
-| Test agent | `docker compose run --rm worker python scripts/test_agent.py` |
-| Logs | `docker compose logs -f worker` |
-| Inspect queue | `docker compose exec db psql -U sentinel -c "select topic,status,attempts,last_error from jobs"` |
-| Retry dead jobs | `update jobs set status='pending', attempts=0, available_at=now() where status='dead'` |
-| Scale workers | `docker compose up -d --scale worker=3` |
-| Reset DB | `docker compose down -v` (schema.sql reruns on next `up`) |
-
-## Scoring Logic (calculator_tool)
-- RAG similarity ×40 | size ×20 (capped) | sector ×25 | budget ×15
-- If `top_category == "red_flag"`: `sector_score = 0` (prevents false positives)
-- VIP threshold: ≥75 | HOT: 50–74 | COLD: <50
+| Offline tests | `docker compose run --rm -v "$PWD:/srv" worker python -m pytest -q tests` |
+| Live agent check | `docker compose run --rm worker python scripts/test_agent.py [--llm]` |
+| H1 (CNPJ on domains) | `python scripts/h1_cnpj.py data/h1/dominios.csv` ; `--avaliar data/h1/conferencia.csv` |
+| Backtest | `python scripts/backtest.py leads.csv --icp icp.json [--offline] [--llm]` |
+| Demo for the video | `make demo` (fake HubSpot, 30 real leads, `demo/relatorio.html`); `make demo-down` |
+| Fake HubSpot stack | `docker compose -f docker-compose.yml -f docker-compose.fake.yml up -d` (see `docs/hubspot-app.md`) |
+| Queue | `docker compose exec db psql -U sentinel -c "select topic,tenant_id,status,attempts,last_error from jobs"` |
+| Retry dead | `update jobs set status='pending', attempts=0, available_at=now() where status='dead'` |
+| Migrate existing volume | `docker compose exec -T db psql -U sentinel < app/schema.sql` (idempotent) |
 
 ## Traps: read before changing these
 
-- **pgvector `<=>` returns cosine _distance_, not similarity.** `agent.py:_to_similarity` converts with
-  `1 - distance`. Drop it and every lead ranks backwards while still producing well-formed floats.
-  `scripts/test_rag.py` pins the Pinecone baselines to catch this (pgvector drift ≤ 0.0008).
-- **CRM feedback loop.** crm_sync writes `sentinel_*` onto the contact. Subscribing the webhook to
-  `contact.propertyChange` would re-trigger enrichment forever. Subscribe to **`contact.creation` only**.
-  The poller is immune: it filters on `sentinel_score NOT_HAS_PROPERTY`.
-- **Don't delete finished jobs.** `DAILY_LEAD_QUOTA` counts `jobs` rows from the last 24h; deleting on
-  ack silently disables the quota.
-- **Don't hold a transaction across Gemini.** `claim()` leases by timestamp and returns immediately;
-  wrapping enrich in a txn would pin a connection idle-in-transaction for the whole agent run.
-- **`schema.sql` runs only on an empty volume.** Changes to it need `psql -f app/schema.sql` (it is
-  idempotent) or `docker compose down -v`.
-- **Webhook must never 502.** HubSpot retries failures for 24h. Signature checking fails closed to
-  401; contact-resolution failures return an explicit 500. Behind a proxy, set `WEBHOOK_URL` or the
-  HMAC won't match (uvicorn runs with `--proxy-headers`, which covers scheme/host forwarding).
-- **Poller runs on one worker only**, the one holding `pg_try_advisory_lock(hashtext('sentinel-hubspot-poll'))`.
+- **pgvector `<=>` is cosine _distance_.** `agent._to_similarity` converts; `scripts/test_rag.py` pins baselines.
+- **CRM feedback loop.** Subscribe webhooks to `contact.creation` only; the poller filters `sentinel_score NOT_HAS_PROPERTY`.
+- **Dedup is forever per (topic, key).** Enrich key = `tenant:contact`. A dead job is never re-enqueued by webhook or poller; retry by hand. Re-scoring a contact needs a new key or a manual reset.
+- **Don't delete finished jobs.** Quotas count `jobs` rows (`enrich`, per tenant, day and month).
+- **Quota lives only in `db.enqueue_leads`.** Every ingest path must call it (or `hubspot.publish`), never `db.enqueue("enrich", ...)` directly.
+- **The LLM never produces the number.** Tools take no arguments; score/tier come from `scoring.score`; LLM text is prefixed with the real tier/score and suffixed with the deterministic proof.
+- **LGPD.** QSA read live only for the partner check, never cached; Receita e-mails reduced to domains; contact name and full e-mail never sent to Gemini. Uninstall (`db.uninstall_tenant`) deletes leads, pending jobs, ICP docs and tokens; finished jobs keep an empty payload and `llm_usage` stays, so a reinstall can't reset quotas or budget.
+- **CNPJ written only at `confianca == "alta"`.** Don't loosen rules by looking at `data/h1` results (it is the test set); use a fresh domain list.
+- **Don't hold a transaction across Gemini or HTTP.** `claim()` leases by timestamp.
+- **`schema.sql` runs only on an empty volume**; changes must be idempotent (`IF NOT EXISTS`).
+- **Uninstall has three signals**: journal event (primary, `worker.read_lifecycle_journal`), `invalid_grant` on refresh, our disconnect. A journal event older than the tenant's `installed_at` is ignored (reinstall).
+- **Webhook must never 502.** Bad signature → 401, resolution failure → explicit 500, quota → 200 with `over_quota` (poller retries later).
+- **Containers write files as root** when the repo is mounted (`-v "$PWD:/srv"`); chown afterwards.

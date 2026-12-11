@@ -1,0 +1,72 @@
+{
+ "nome": "Exemplo: software de manutenção para indústria",
+ "cnae_alvo": {
+  "22": "indústria de plástico",
+  "25": "indústria de produtos de metal",
+  "28": "indústria de máquinas",
+  "33": "manutenção industrial",
+  "4661": "atacado de máquinas",
+  "7112": "engenharia"
+ },
+ "cnae_excluir": {
+  "47": "varejo",
+  "56": "alimentação (bares e restaurantes)",
+  "96": "serviços pessoais",
+  "94": "associações",
+  "84": "administração pública"
+ },
+ "portes": {
+  "DEMAIS": 1.0,
+  "EPP": 1.0,
+  "ME": 0.5,
+  "MEI": 0.0
+ },
+ "idade_min_anos": 2,
+ "capital_min": 50000,
+ "ufs": [],
+ "limiar_hot": 70,
+ "limiar_warm": 40,
+ "campo_cnpj": "cnpj",
+ "perfis": [
+  {
+   "id": "pos-1",
+   "categoria": "positivo",
+   "texto": "Empresa B2B de software, tecnologia da informação, desenvolvimento de sistemas, consultoria em TI, SaaS, processamento de dados e hospedagem."
+  },
+  {
+   "id": "pos-2",
+   "categoria": "positivo",
+   "texto": "Indústria de transformação: fabricação de máquinas, equipamentos, peças, produtos de metal, plástico, embalagens, alimentos e bebidas vendidos para outras empresas."
+  },
+  {
+   "id": "pos-3",
+   "categoria": "positivo",
+   "texto": "Comércio atacadista e distribuidores que vendem para outras empresas: atacado de máquinas, insumos, peças, materiais de construção, produtos químicos."
+  },
+  {
+   "id": "pos-4",
+   "categoria": "positivo",
+   "texto": "Serviços profissionais para empresas: contabilidade, advocacia, consultoria em gestão, engenharia, publicidade, marketing, pesquisa, recrutamento e treinamento corporativo."
+  },
+  {
+   "id": "pos-5",
+   "categoria": "positivo",
+   "texto": "Logística e transporte de cargas, armazenagem, operadores logísticos e despacho aduaneiro."
+  },
+  {
+   "id": "rf-1",
+   "categoria": "red_flag",
+   "texto": "Varejo para consumidor final: lojas, comércio varejista de roupas, calçados, alimentos, mercearias, minimercados, farmácias, cosméticos e artigos do lar."
+  },
+  {
+   "id": "rf-2",
+   "categoria": "red_flag",
+   "texto": "Serviços pessoais e de alimentação para consumidor final: bares, restaurantes, lanchonetes, cabeleireiros, salões de beleza, manicure, estética e academias."
+  },
+  {
+   "id": "rf-3",
+   "categoria": "red_flag",
+   "texto": "Microempreendedor individual sem estrutura, ambulante, atividades domésticas, associações, igrejas e entidades sem fins lucrativos."
+  }
+ ]
+}
