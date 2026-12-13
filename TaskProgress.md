@@ -104,7 +104,7 @@ TechVentures     | fintech    | 84.1 | VIP
 **Data is ready in BigQuery.** Connect Looker Studio manually:
 
 1. Go to https://lookerstudio.google.com
-2. Sign in with `alexokivillela@gmail.com`
+2. Sign in with your Google account
 3. Click **Create → Report**
 4. **Add data → BigQuery → My Projects → sentinel-pipeline-152541 → sentinel → leads**
 5. Click "Add to report"
