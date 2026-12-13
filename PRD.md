@@ -1,6 +1,17 @@
 # PRD — Projeto Sentinel
 ## Serverless Lead Enrichment & Analytics with AI Agent
 
+> **Historical document.** This captures the original spec (Steps 1–7). The architecture has since
+> moved on in three ways — see `CLAUDE.md` for the current state and `TaskProgress.md` Steps 8–10:
+>
+> | Was | Is now | Why |
+> |---|---|---|
+> | Pinecone | Amazon S3 Vectors | puts the vector store inside `template.yaml`; one fewer vendor and API key |
+> | GCP service account key in SSM | Workload Identity Federation | no static credential to leak or rotate |
+> | `POST /leads` only | HubSpot webhook + scheduled reconciliation | an enrichment pipeline needs a real CRM in front of it |
+>
+> Sections below that reference Pinecone or the GCP key describe the original design, not the code.
+
 ---
 
 ## 1. Purpose of This Document

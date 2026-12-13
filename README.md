@@ -1,44 +1,60 @@
 # Sentinel — AI Lead Enrichment Pipeline
 
-Multi-cloud serverless pipeline that scores and classifies sales leads using a LangChain ReAct agent with RAG (Retrieval-Augmented Generation).
+Multi-cloud serverless pipeline that scores and classifies sales leads using a LangChain ReAct agent with RAG (Retrieval-Augmented Generation), wired straight into HubSpot.
 
 ```
-POST /leads → API Gateway → Ingest Lambda (TypeScript)
-  → SQS → AI Lambda (Python/LangChain)
-    → RAG via Pinecone + Gemini Embeddings
-    → Deterministic scoring
-    → DynamoDB → Stream → BigQuery → Looker Studio
+HubSpot (free CRM)
+ ├─ webhook contact.creation ─► API Gateway ─► Webhook Lambda (HMAC v3) ─┐
+ └─ EventBridge Scheduler ────► Poll Lambda (reconciliation) ────────────┤
+                                                                        ├─► SQS
+POST /leads (API key) ───────► Ingest Lambda (TypeScript) ──────────────┘
+                                                                          │
+                       AI Lambda (Python/LangChain ReAct) ◄───────────────┘
+                        ├─ RAG via Amazon S3 Vectors + Gemini embeddings
+                        ├─ Deterministic scoring
+                        └─► DynamoDB ─► Streams ─┬─► BigQuery ─► Looker Studio
+                                                 └─► HubSpot contact properties
 ```
+
+**No static credentials anywhere.** GitHub deploys to AWS over OIDC, and AWS authenticates to GCP
+through Workload Identity Federation — there is no service account key to leak or rotate.
 
 ## Stack
 
 | Layer | Tech |
 |---|---|
-| Ingest | TypeScript, Node.js 20, esbuild |
+| Ingest | TypeScript, Node.js 22, esbuild |
 | AI Agent | Python 3.11, LangChain ReAct |
 | LLM | Gemini 2.5 Flash |
 | Embeddings | `gemini-embedding-001` (1024 dims) |
-| Vector DB | Pinecone (serverless) |
+| Vector DB | Amazon S3 Vectors |
 | Queue | AWS SQS |
 | Storage | DynamoDB |
+| CRM | HubSpot (free tier) |
 | Analytics | BigQuery + Looker Studio |
 | IaC | AWS SAM |
+| CI/CD | GitHub Actions + OIDC |
 
 ## How it works
 
-1. **Ingest** — TypeScript Lambda validates the lead payload (company name, sector, size, budget, email) and queues it to SQS.
-2. **AI Enrichment** — Python Lambda runs a LangChain ReAct agent that:
-   - Uses `rag_tool` to search Pinecone for semantically similar ideal customer profiles
-   - Uses `calculator_tool` to compute a deterministic score (0-100) with tier classification (VIP/HOT/COLD)
-   - Red-flag profiles (bad leads) are penalized: sector score drops to 0
-3. **Storage** — Enriched results are written to DynamoDB with score, tier, summary, and RAG context.
-4. **Analytics** — DynamoDB Streams trigger a Lambda that loads rows into BigQuery for Looker Studio dashboards.
+1. **Ingest** — a lead arrives from one of three paths: a HubSpot webhook, the scheduled HubSpot
+   reconciliation, or a direct `POST /leads`. All three converge on the same SQS queue, and both CRM
+   paths share one mapping function so a lead scores identically regardless of how it got in.
+2. **AI Enrichment** — a Python Lambda runs a LangChain ReAct agent that:
+   - uses `rag_tool` to search S3 Vectors for semantically similar ideal customer profiles
+   - uses `calculator_tool` to compute a deterministic score (0–100) and tier (VIP/HOT/COLD)
+   - the LLM never invents the score; if its final answer disagrees with the calculator, the
+     calculator wins
+   - red-flag profiles are penalised: sector score drops to 0
+3. **Storage** — enriched results land in DynamoDB with score, tier, summary and RAG context.
+4. **Fan-out** — DynamoDB Streams feed two independent consumers: BigQuery for analytics, and
+   HubSpot for the write-back. A CRM outage cannot block analytics, and vice versa.
 
 ## Scoring breakdown
 
 | Component | Points | Source |
 |---|---|---|
-| RAG similarity | 0–40 | Pinecone cosine similarity × 40 |
+| RAG similarity | 0–40 | cosine similarity × 40 |
 | Company size | 0–20 | employees / 10, capped at 200 |
 | Sector match | 0–25 | similarity × 25 (0 if red_flag) |
 | Budget signal | 0–15 | high=15, medium=10, low=5, unknown=0 |
@@ -50,11 +66,10 @@ POST /leads → API Gateway → Ingest Lambda (TypeScript)
 ### Prerequisites
 
 - AWS CLI + SAM CLI configured
-- Python 3.11 (pyenv recommended)
-- Node.js 20+
-- Pinecone account (free tier works)
+- Python 3.11 (pyenv recommended), Node.js 22+
 - Google AI Studio API key (Gemini)
-- GCP project with BigQuery enabled
+- GCP project with BigQuery enabled, plus `gcloud`
+- HubSpot account (free tier works) — optional, only for the CRM integration
 
 ### 1. Clone and install
 
@@ -64,72 +79,97 @@ cd aws-ai-agent
 npm install --prefix src/ingest
 ```
 
-### 2. Set up secrets in AWS SSM
+### 2. Secrets in AWS SSM
 
 ```bash
-aws ssm put-parameter --name /sentinel/pinecone_api_key --value YOUR_KEY --type SecureString
-aws ssm put-parameter --name /sentinel/gemini_api_key   --value YOUR_KEY --type SecureString
+aws ssm put-parameter --name /sentinel/gemini_api_key --value YOUR_KEY --type SecureString
+aws ssm put-parameter --name /sentinel/gcp_project_id --value YOUR_PROJECT --type String
 ```
 
-### 3. Seed the Pinecone index
+There is no GCP key parameter — see step 4.
 
-```bash
-export PINECONE_API_KEY=your-key
-export GEMINI_API_KEY=your-key
-python scripts/seed_pinecone.py
-```
-
-### 4. Deploy
+### 3. Deploy
 
 ```bash
 sam build && sam deploy --guided
 ```
 
-### 5. Test
+This provisions the S3 Vectors bucket and index too, so the vector store is part of the stack rather
+than a manual setup step.
+
+### 4. Keyless GCP auth
 
 ```bash
-# Post a lead
-curl -X POST https://YOUR_API_ID.execute-api.us-east-1.amazonaws.com/prod/leads \
-  -H "Content-Type: application/json" \
-  -d '{"company_name":"FinCore","sector":"fintech","company_size":200,"budget_signal":"high","contact_email":"cto@fincore.io"}'
+bash scripts/setup-gcp-infrastructure.sh   # BigQuery dataset + table
+./infra/gcp-wif/setup.sh                   # Workload Identity Federation
+sam build && sam deploy                    # ship the generated cred config
+```
 
-# Run local tests
-export PINECONE_API_KEY=your-key GEMINI_API_KEY=your-key
-python scripts/test_rag.py      # RAG similarity tests
+`src/pipeline/wif-credentials.json` is generated by that script and committed on purpose: it contains
+only pool/provider/service-account references, no secret material.
+
+### 5. Seed the vector index
+
+```bash
+export GEMINI_API_KEY=your-key
+python scripts/seed_vectors.py
+```
+
+### 6. Test
+
+```bash
+export GEMINI_API_KEY=your-key
+python scripts/test_rag.py      # RAG similarity, with regression baselines
 python scripts/test_agent.py    # Full agent tests
+
+curl -X POST https://YOUR_API_ID.execute-api.us-east-1.amazonaws.com/prod/leads \
+  -H "Content-Type: application/json" -H "x-api-key: YOUR_KEY" \
+  -d '{"company_name":"FinCore","sector":"fintech","company_size":200,"budget_signal":"high","contact_email":"cto@fincore.io"}'
 ```
 
-### 6. GCP setup (BigQuery pipeline)
+### 7. HubSpot (optional)
 
 ```bash
-bash scripts/setup-gcp-infrastructure.sh
+export HUBSPOT_ACCESS_TOKEN=pat-na1-...
+python scripts/setup_hubspot_properties.py     # 4 of the free tier's 10 custom slots
+
+aws ssm put-parameter --name /sentinel/hubspot_access_token  --value "$HUBSPOT_ACCESS_TOKEN" --type SecureString --overwrite
+aws ssm put-parameter --name /sentinel/hubspot_client_secret --value YOUR_SECRET --type SecureString --overwrite
+
+sam deploy --parameter-overrides HubSpotPollState=ENABLED
 ```
 
-This creates the BigQuery dataset/table, service account, and stores the GCP key in AWS SSM.
+Then point the private app's webhook at `POST /prod/hubspot/webhook`.
+
+> **Subscribe to `contact.creation` only.** The sync Lambda writes `sentinel_*` back onto the contact;
+> subscribing to `contact.propertyChange` would make that write re-trigger enrichment in a loop.
 
 ## Project structure
 
 ```
 ├── src/
-│   ├── ingest/
-│   │   ├── handler.ts           # API Gateway → SQS
-│   │   ├── package.json
-│   │   └── tsconfig.json
+│   ├── ingest/handler.ts            # API Gateway → SQS
 │   ├── ai/
-│   │   ├── agent.py             # LangChain ReAct agent (rag_tool + calculator_tool)
-│   │   ├── lambda_handler.py    # SQS → agent → DynamoDB
-│   │   └── requirements.txt
-│   └── pipeline/
-│       ├── stream_handler.py    # DynamoDB Stream → BigQuery
-│       └── requirements.txt
+│   │   ├── agent.py                 # ReAct agent (rag_tool + calculator_tool)
+│   │   └── lambda_handler.py        # SQS → agent → DynamoDB
+│   ├── pipeline/
+│   │   ├── stream_handler.py        # DynamoDB Stream → BigQuery (keyless)
+│   │   └── wif-credentials.json     # WIF config — no secrets, committed on purpose
+│   └── hubspot/
+│       ├── hubspot_client.py        # Shared auth, mapping, SQS, write-back
+│       ├── webhook_handler.py       # HMAC v3 → batch read → SQS
+│       ├── poll_handler.py          # Scheduled reconciliation
+│       └── sync_handler.py          # Stream → HubSpot batch update
+├── infra/
+│   ├── github-oidc/                 # Keyless CI deploys
+│   └── gcp-wif/setup.sh             # Keyless AWS → GCP auth
 ├── scripts/
-│   ├── seed_pinecone.py         # Seed 18 profile docs
-│   ├── test_rag.py              # RAG test suite
-│   ├── test_agent.py            # Agent test suite
-│   └── setup-gcp-infrastructure.sh
-├── template.yaml                # SAM (all AWS resources)
-├── samconfig.toml
-└── PRD.md                       # Full product spec
+│   ├── seed_vectors.py              # Seed 18 profile docs into S3 Vectors
+│   ├── test_rag.py                  # RAG suite with pinned baselines
+│   ├── test_agent.py                # Agent suite
+│   └── setup_hubspot_properties.py
+├── template.yaml                    # SAM (all AWS resources)
+└── PRD.md                           # Full product spec
 ```
 
 ## License

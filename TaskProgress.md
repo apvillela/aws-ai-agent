@@ -143,3 +143,84 @@ Create 3 charts:
 - [x] BigQuery row appears within 120s of DynamoDB write
 - [ ] Looker Studio charts render with real data (manual step)
 - [x] Agent trace shows both tools called in correct order
+
+---
+
+## Step 7 — CI/CD (GitHub Actions) ⏳
+
+- [x] `.github/workflows/deploy.yml` — push to `main` → `sam build` → `sam validate` → `sam deploy`
+- [x] OIDC auth (no long-lived AWS keys) — role `sentinel-github-actions-deploy`, scoped to Sentinel resources only
+- [x] `infra/github-oidc/setup.sh` — one-time IAM provider/role bootstrap script
+- [x] esbuild installed globally in CI (SAM's esbuild builder needs it on PATH)
+- [ ] Pipeline passing end-to-end (in progress — validating current run)
+- [x] Upgrade Lambda runtime `nodejs20.x` → `nodejs22.x`
+- [x] Re-enable template linting — as a standalone `cfn-lint>=1.55` step, not `sam validate --lint`.
+      The cfn-lint bundled with the SAM CLI carried stale runtime lifecycle data claiming python3.11
+      expired 2026-08-31; AWS has since moved that to 2027-06-30, so no Python bump was needed.
+- [ ] Add `GEMINI_API_KEY` as a GitHub repo secret to enable the optional `workflow_dispatch` integration test run
+
+---
+
+## Step 8 — Pinecone → Amazon S3 Vectors ✅
+
+Closes the "vector store lives outside IaC" gap: a `sam deploy` now provisions the whole data plane.
+
+- [x] `AWS::S3Vectors::VectorBucket` + `AWS::S3Vectors::Index` in `template.yaml` (1024 dims, cosine)
+- [x] `rag_tool` queries via boto3 `s3vectors`; Pinecone SDK and its API key removed entirely
+- [x] `_to_similarity()` converts cosine **distance → similarity** (S3 Vectors returns distance,
+      Pinecone returned similarity — skipping it inverts every score silently)
+- [x] `scripts/seed_pinecone.py` → `scripts/seed_vectors.py`
+- [x] `scripts/test_rag.py` pins the pre-migration Pinecone baselines as regression assertions
+- [x] Verified: 4/4 RAG tests, identical top matches, max drift **0.0012** vs baseline
+- [x] Verified: 3/3 agent tests; deployed Lambda scores VIP 78.1 using its scoped IAM policy
+
+## Step 9 — Keyless GCP auth (Workload Identity Federation) ✅
+
+- [x] `infra/gcp-wif/setup.sh` — pool, AWS provider, SA binding, cred-config generation
+- [x] Attribute condition pins the exact assumed-role ARN (not `aws_account`, which would let any
+      Lambda in the account impersonate the service account)
+- [x] `StreamProcessorRole` declared with an explicit `RoleName` so that ARN is stable
+      → required `CAPABILITY_NAMED_IAM` in `samconfig.toml`
+- [x] The 3 SAM policy templates rewritten as inline policies (SAM ignores `Policies` when `Role` is set)
+- [x] `stream_handler.py` uses `google.auth.load_credentials_from_file`; SSM lookup deleted
+- [x] Enabled `iamcredentials.googleapis.com` + `sts.googleapis.com` (the token exchange succeeded and
+      only impersonation failed, which reads as a permissions error rather than a disabled API)
+- [x] **Static key destroyed**: SSM parameter deleted, GCP user-managed key revoked, local
+      `sentinel-bq-key.json` removed
+- [x] Verified: role has zero SSM permissions and still writes to BigQuery
+
+### Fixed along the way
+- [x] BigQuery table `sentinel.leads` had never been created — every stream write was failing with
+      "No schema specified on job or table". `setup-gcp-infrastructure.sh` had only run partway.
+
+## Step 10 — HubSpot CRM integration ⏳
+
+Free tier shapes the design: 1 000 contacts, **10 custom properties**, 100 req/10s.
+Webhooks get a 5 s timeout, batch up to 100 events, and retry for 24 h.
+
+- [x] `src/hubspot/hubspot_client.py` — one contact→lead mapping shared by all three Lambdas, so a
+      lead scores identically whichever path ingested it
+- [x] `sentinel-hubspot-webhook` — HMAC-SHA256 v3 validation, 5-min replay window, constant-time
+      compare, one `batch/read` for up to 100 contacts, then SQS
+- [x] `sentinel-hubspot-poll` — `ScheduleV2` every 15 min, filters `sentinel_score NOT_HAS_PROPERTY`
+- [x] `sentinel-crm-sync` — 2nd DynamoDB Stream consumer → `batch/update`
+- [x] Idempotency without a GSI: `lead_id = hs-<contactId>`, so redelivery overwrites
+- [x] `scripts/setup_hubspot_properties.py` — 4 of the 10 custom property slots
+- [x] Poller ships **DISABLED** (`HubSpotPollState`) so a deploy never starts burning API quota
+- [x] Verified: forged/absent signature → clean 401; correctly computed HMAC → accepted
+      (failed only at the placeholder token, proving the signature path)
+
+### Remaining — needs a HubSpot account, cannot be automated
+- [ ] Create the private app; scopes `crm.objects.contacts.read` + `.write`
+- [ ] `aws ssm put-parameter --name /sentinel/hubspot_access_token --value <token> --type SecureString --overwrite`
+- [ ] `aws ssm put-parameter --name /sentinel/hubspot_client_secret --value <secret> --type SecureString --overwrite`
+      (currently holds a random placeholder, so the webhook fails closed)
+- [ ] `python scripts/setup_hubspot_properties.py`
+- [ ] Point the private app's webhook at `POST /prod/hubspot/webhook`, subscribing to
+      **`contact.creation` only** — see the feedback-loop trap in `CLAUDE.md`
+- [ ] `sam deploy --parameter-overrides HubSpotPollState=ENABLED`
+
+### Known, deliberate
+- `sentinel-ingest` is disabled (reserved concurrency = 0) to keep the public demo from costing
+  anything. The account-wide Lambda concurrency limit is 10.
+- BigQuery uses `WRITE_APPEND`, so re-scoring a lead appends a second row rather than replacing it.

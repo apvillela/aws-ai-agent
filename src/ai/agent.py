@@ -2,7 +2,7 @@
 LangChain ReAct agent for lead enrichment.
 
 Tools:
-  1. rag_tool       — queries Pinecone for semantically similar ideal customer profiles
+  1. rag_tool       — queries S3 Vectors for semantically similar ideal customer profiles
   2. calculator_tool — deterministic scoring function (never delegated to the LLM)
 
 The agent follows the ReAct loop:
@@ -14,34 +14,44 @@ import os
 import re
 from typing import Any
 
+import boto3
 from google import genai as google_genai
 from langchain.agents import AgentExecutor, create_react_agent
 from langchain.tools import tool
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.prompts import PromptTemplate
-from pinecone import Pinecone
 
 # ── Environment ────────────────────────────────────────────────────────────────
 
-PINECONE_API_KEY   = os.environ["PINECONE_API_KEY"]
-PINECONE_INDEX     = os.environ.get("PINECONE_INDEX_NAME", "sentinel-profiles")
+VECTOR_BUCKET      = os.environ.get("VECTOR_BUCKET_NAME", "sentinel-profiles")
+VECTOR_INDEX       = os.environ.get("VECTOR_INDEX_NAME", "sentinel-profiles")
 GEMINI_API_KEY     = os.environ["GEMINI_API_KEY"]
 EMBEDDING_MODEL    = "gemini-embedding-001"
 EMBEDDING_DIM      = 1024
 CHAT_MODEL         = "gemini-2.5-flash"
 TOP_K              = 3
 
-# ── Pinecone client (module-level singleton) ────────────────────────────────────
+# ── S3 Vectors client (module-level singleton) ──────────────────────────────────
 
-_pinecone_index = None
+_s3vectors = None
 
 
-def _get_index():
-    global _pinecone_index
-    if _pinecone_index is None:
-        pc = Pinecone(api_key=PINECONE_API_KEY)
-        _pinecone_index = pc.Index(PINECONE_INDEX)
-    return _pinecone_index
+def _get_client():
+    global _s3vectors
+    if _s3vectors is None:
+        _s3vectors = boto3.client("s3vectors")
+    return _s3vectors
+
+
+def _to_similarity(distance: float) -> float:
+    """
+    S3 Vectors returns cosine *distance*; the scoring model expects cosine
+    *similarity* (as Pinecone returned). They are inverses: distance = 1 - similarity.
+
+    Skipping this conversion is silent and catastrophic — `_calculate_score` would
+    still get a well-formed float in [0, 1] and simply rank every lead backwards.
+    """
+    return max(0.0, min(1.0 - distance, 1.0))
 
 
 # ── Tool 1: RAG Tool ─────────────────────────────────────────────────────────
@@ -68,30 +78,39 @@ def rag_tool(query: str) -> str:
             output_dimensionality=EMBEDDING_DIM,
         ),
     )
-    query_vector = list(result.embeddings[0].values)
+    query_vector = [float(v) for v in result.embeddings[0].values]
 
-    # Query Pinecone
-    index = _get_index()
-    matches = index.query(vector=query_vector, top_k=TOP_K, include_metadata=True)
+    # Query S3 Vectors — results come back sorted nearest-first
+    response = _get_client().query_vectors(
+        vectorBucketName=VECTOR_BUCKET,
+        indexName=VECTOR_INDEX,
+        queryVector={"float32": query_vector},
+        topK=TOP_K,
+        returnMetadata=True,
+        returnDistance=True,
+    )
+    matches = response.get("vectors", [])
 
-    if not matches.matches:
+    if not matches:
         return "No similar profiles found in the knowledge base."
 
     # Format output for the agent
     lines = []
-    for i, match in enumerate(matches.matches):
-        similarity = round(match.score, 4)
-        category   = match.metadata.get("category", "unknown")
-        text       = match.metadata.get("text", "")
+    for i, match in enumerate(matches):
+        similarity = round(_to_similarity(match["distance"]), 4)
+        metadata   = match.get("metadata") or {}
+        category   = metadata.get("category", "unknown")
+        text       = metadata.get("text", "")
         snippet    = text[:200]
         lines.append(
             f"[Result {i+1}] similarity={similarity}, category={category}\n"
             f"  Snippet: {snippet}"
         )
 
-    top_similarity = round(matches.matches[0].score, 4)
-    top_snippet    = matches.matches[0].metadata.get("text", "")[:200]
-    top_category   = matches.matches[0].metadata.get("category", "unknown")
+    top_metadata   = matches[0].get("metadata") or {}
+    top_similarity = round(_to_similarity(matches[0]["distance"]), 4)
+    top_snippet    = top_metadata.get("text", "")[:200]
+    top_category   = top_metadata.get("category", "unknown")
 
     output = "\n\n".join(lines)
     output += f"\n\nTOP_SIMILARITY={top_similarity}"

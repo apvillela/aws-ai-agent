@@ -2,9 +2,8 @@
 Local agent test — verifies the ReAct agent produces correct tiers for 3 reference leads.
 
 Usage:
-    export PINECONE_API_KEY=<your-key>
     export GEMINI_API_KEY=<your-key>
-    export PINECONE_INDEX_NAME=sentinel-profiles   # optional, default used
+    export VECTOR_INDEX_NAME=sentinel-profiles   # optional, default used
     python scripts/test_agent.py
 
 Expected results:

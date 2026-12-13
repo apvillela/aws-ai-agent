@@ -1,34 +1,33 @@
 """
-One-time script to populate the Pinecone vector index with ideal customer profiles.
+One-time script to populate the S3 Vectors index with ideal customer profiles.
+
+The index itself is created by `sam deploy` (AWS::S3Vectors::Index in template.yaml) —
+this script only embeds and writes the profile documents into it.
 
 Usage:
-    export PINECONE_API_KEY=<your-key>
     export GEMINI_API_KEY=<your-key>
-    python scripts/seed_pinecone.py
+    python scripts/seed_vectors.py
 
 The script:
-1. Creates (or reuses) a Pinecone serverless index named 'sentinel-profiles'
-2. Embeds each profile document using gemini-embedding-001 (dim=1024)
-3. Upserts all vectors with metadata
-4. Verifies the index stats after upsert
+1. Embeds each profile document using gemini-embedding-001 (dim=1024)
+2. Writes all vectors with metadata into the 'sentinel-profiles' index
+3. Verifies the vector count after writing
 """
 
 import os
 import time
-import json
+import boto3
 from google import genai
 from google.genai import types as genai_types
-from pinecone import Pinecone, ServerlessSpec
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
-PINECONE_API_KEY  = os.environ["PINECONE_API_KEY"]
 GEMINI_API_KEY    = os.environ["GEMINI_API_KEY"]
-INDEX_NAME        = os.environ.get("PINECONE_INDEX_NAME", "sentinel-profiles")
+VECTOR_BUCKET     = os.environ.get("VECTOR_BUCKET_NAME", "sentinel-profiles")
+INDEX_NAME        = os.environ.get("VECTOR_INDEX_NAME", "sentinel-profiles")
 EMBEDDING_MODEL   = "gemini-embedding-001"
 EMBEDDING_DIM     = 1024
-CLOUD             = "aws"
-REGION            = "us-east-1"
+REGION            = os.environ.get("AWS_REGION", "us-east-1")
 
 # ── Profile documents ─────────────────────────────────────────────────────────
 # 5 positive / high-score profiles, 5 sector-specific profiles, 4 red-flag profiles
@@ -320,44 +319,41 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
+def count_vectors(client) -> int:
+    """Page through the index and count what's actually stored."""
+    total, token = 0, None
+    while True:
+        kwargs = {"vectorBucketName": VECTOR_BUCKET, "indexName": INDEX_NAME, "maxResults": 500}
+        if token:
+            kwargs["nextToken"] = token
+        page = client.list_vectors(**kwargs)
+        total += len(page.get("vectors", []))
+        token = page.get("nextToken")
+        if not token:
+            return total
+
+
 def main() -> None:
-    print("=== Sentinel Pinecone Seeding Script ===\n")
+    print("=== Sentinel S3 Vectors Seeding Script ===\n")
 
-    # 1. Init Pinecone
-    pc = Pinecone(api_key=PINECONE_API_KEY)
+    client = boto3.client("s3vectors", region_name=REGION)
 
-    # 2. Create index if it doesn't exist
-    existing = [idx.name for idx in pc.list_indexes()]
-    if INDEX_NAME not in existing:
-        print(f"Creating index '{INDEX_NAME}' (dim={EMBEDDING_DIM}, metric=cosine)...")
-        pc.create_index(
-            name=INDEX_NAME,
-            dimension=EMBEDDING_DIM,
-            metric="cosine",
-            spec=ServerlessSpec(cloud=CLOUD, region=REGION),
-        )
-        # Wait for index to be ready
-        while not pc.describe_index(INDEX_NAME).status["ready"]:
-            print("  Waiting for index to be ready...")
-            time.sleep(3)
-        print("  Index created and ready.\n")
-    else:
-        print(f"Index '{INDEX_NAME}' already exists — skipping creation.\n")
+    # The index is provisioned by CloudFormation — fail loudly if it isn't there yet.
+    client.get_index(vectorBucketName=VECTOR_BUCKET, indexName=INDEX_NAME)
+    print(f"Index '{INDEX_NAME}' found in vector bucket '{VECTOR_BUCKET}'.\n")
 
-    index = pc.Index(INDEX_NAME)
-
-    # 3. Embed all profiles
+    # 1. Embed all profiles
     print(f"Embedding {len(PROFILES)} profiles with {EMBEDDING_MODEL}...")
     texts = [p["text"] for p in PROFILES]
     vectors = embed_texts(texts)
     print(f"\nAll {len(vectors)} embeddings generated.\n")
 
-    # 4. Build and upsert vectors
-    upsert_payload = []
+    # 2. Build the vector payload
+    payload = []
     for profile, vector in zip(PROFILES, vectors):
-        upsert_payload.append({
-            "id": profile["id"],
-            "values": vector,
+        payload.append({
+            "key": profile["id"],
+            "data": {"float32": vector},
             "metadata": {
                 "text": profile["text"],
                 "category": profile["category"],
@@ -367,21 +363,20 @@ def main() -> None:
             },
         })
 
-    print(f"Upserting {len(upsert_payload)} vectors to index '{INDEX_NAME}'...")
-    # Upsert in batches of 10
+    print(f"Writing {len(payload)} vectors to index '{INDEX_NAME}'...")
     batch_size = 10
-    for i in range(0, len(upsert_payload), batch_size):
-        batch = upsert_payload[i:i + batch_size]
-        index.upsert(vectors=batch)
-        print(f"  Upserted batch {i // batch_size + 1} ({len(batch)} vectors)")
+    for i in range(0, len(payload), batch_size):
+        batch = payload[i:i + batch_size]
+        client.put_vectors(
+            vectorBucketName=VECTOR_BUCKET,
+            indexName=INDEX_NAME,
+            vectors=batch,
+        )
+        print(f"  Wrote batch {i // batch_size + 1} ({len(batch)} vectors)")
 
-    # 5. Wait briefly for index to reflect changes
-    time.sleep(2)
-
-    # 6. Verify stats
-    stats = index.describe_index_stats()
+    # 3. Verify — writes to S3 Vectors are strongly consistent, no wait needed
     print(f"\n=== Index Stats ===")
-    print(json.dumps({"total_vector_count": stats.total_vector_count}, indent=2))
+    print(f"total_vector_count: {count_vectors(client)}")
     print("\nSeeding complete! Run scripts/test_rag.py to verify results.")
 
 

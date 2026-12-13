@@ -17,26 +17,15 @@ import boto3
 def _init_secrets():
     """Read SecureString parameters from SSM and set as env vars (runs once per cold start)."""
     ssm = boto3.client("ssm")
-    pinecone_param = os.environ.get("PINECONE_API_KEY_PARAM", "/sentinel/pinecone_api_key")
     gemini_param = os.environ.get("GEMINI_API_KEY_PARAM", "/sentinel/gemini_api_key")
 
-    response = ssm.get_parameters(
-        Names=[pinecone_param, gemini_param],
-        WithDecryption=True,
-    )
+    response = ssm.get_parameters(Names=[gemini_param], WithDecryption=True)
     for param in response["Parameters"]:
-        if param["Name"] == pinecone_param:
-            os.environ["PINECONE_API_KEY"] = param["Value"]
-        elif param["Name"] == gemini_param:
+        if param["Name"] == gemini_param:
             os.environ["GEMINI_API_KEY"] = param["Value"]
 
-    missing = [
-        name
-        for name in [pinecone_param, gemini_param]
-        if name not in {p["Name"] for p in response["Parameters"]}
-    ]
-    if missing:
-        raise RuntimeError(f"SSM parameters not found: {missing}")
+    if gemini_param not in {p["Name"] for p in response["Parameters"]}:
+        raise RuntimeError(f"SSM parameter not found: {gemini_param}")
 
 
 _init_secrets()
@@ -106,6 +95,11 @@ def _process_record(body: dict[str, Any]) -> None:
         "processed_at":       datetime.now(timezone.utc).isoformat(),
         "status":             "enriched",
     }
+
+    # Carried through only for CRM-sourced leads — sentinel-crm-sync keys the
+    # write-back on it, and its absence is what keeps manual leads out of HubSpot.
+    if body.get("hubspot_contact_id"):
+        item["hubspot_contact_id"] = body["hubspot_contact_id"]
 
     table = _get_table()
     table.put_item(Item=item)
