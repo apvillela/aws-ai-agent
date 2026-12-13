@@ -16,9 +16,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 from agent import MemoryBudget, enrich_lead  # noqa: E402
 
 CASES = [
-    ("contato@totvs.com", "HOT", "software house, porte Demais, 40+ anos"),
-    ("diretoria@wimol.com.br", "HOT", "indústria de molas, registro.br"),
-    ("maria.souza@gmail.com", "COLD", "e-mail pessoal, sem CNPJ"),
+    ("contato-847b@totvs.com", "HOT", "software house, porte Demais, 40+ anos"),
+    ("contato-02a0@wimol.com.br", "HOT", "indústria de molas, registro.br"),
+    ("contato-797c@gmail.com", "COLD", "e-mail pessoal, sem CNPJ"),
 ]
 
 
